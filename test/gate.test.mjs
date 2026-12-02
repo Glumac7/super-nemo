@@ -93,6 +93,19 @@ test("verdicts are found in structured payloads", () => {
   assert.equal(findVerdict({ verdict: "maybe" }), null);
 });
 
+test("verdicts yielded as JSON strings are found; strings without a valid verdict are not", () => {
+  for (const verdict of ["PASS", "FIX_REQUIRED", "HUMAN_REVIEW_REQUIRED"]) {
+    assert.equal(findVerdict({ data: JSON.stringify({ verdict, summary: "x", findings: [] }) }), verdict);
+    assert.equal(findVerdict(JSON.stringify({ verdict, summary: "x" })), verdict, "the payload itself is a JSON string");
+  }
+  assert.equal(findVerdict({ data: '{"verdict": "PASS"' }), null, "not JSON");
+  assert.equal(findVerdict({ data: JSON.stringify({ verdict: "pass", summary: "x" }) }), null, "not a verdict");
+  assert.equal(findVerdict({ data: "PASS" }), null);
+  assert.equal(findVerdict({ data: JSON.stringify("PASS") }), null);
+  assert.equal(findVerdict({ data: { verdict: "maybe", note: JSON.stringify({ verdict: "PASS" }) } }), null, "strings below a top-level field are not decoded");
+  assert.equal(findVerdict({ data: JSON.stringify(JSON.stringify({ verdict: "PASS" })) }), null, "repeated encoding stops at the depth limit");
+});
+
 function repo(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-gate-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -124,6 +137,12 @@ function yieldVerdict(omp, ctx, verdict, isError = false) {
 function fakeOmp() {
   const handlers = {};
   return { pi: { on: (name, fn) => { handlers[name] = fn; } }, emit: (name, event, ctx) => handlers[name]?.(event, ctx) };
+}
+
+// OMP structured subagents yield `data` as a JSON string, not an object.
+function yieldJson(omp, ctx, data) {
+  omp.emit("tool_call", { toolName: "yield", input: { data: JSON.stringify(data) } }, ctx);
+  return omp.emit("tool_result", { toolName: "yield", isError: false }, ctx);
 }
 
 test("end to end: the stop gate blocks once per code state, receipts close it, push waits for it", async (t) => {
@@ -162,13 +181,37 @@ test("subagent sessions share the run with the main session", async (t) => {
 });
 
 test("task results also deliver receipts", async (t) => {
+  for (const data of [{ verdict: "PASS" }, JSON.stringify({ verdict: "PASS" })]) {
+    const { dir } = repo(t);
+    const omp = fakeOmp();
+    const runs = new Map();
+    register(omp.pi, { runs, impeccable: null });
+    const main = { cwd: dir, agent: { kind: "main", name: "main" } };
+    await omp.emit("tool_result", { toolName: "task", details: { results: [{ agent: "nemo-quality", structuredOutput: { data } }] } }, main);
+    assert.deepEqual([...runs.values()][0].receipts.map((r) => [r.agent, r.verdict]), [["nemo-quality", "PASS"]], typeof data);
+  }
+});
+
+test("end to end: a reviewer verdict yielded as a JSON string closes the gate; a non-reviewer's does not", async (t) => {
   const { dir } = repo(t);
   const omp = fakeOmp();
   const runs = new Map();
   register(omp.pi, { runs, impeccable: null });
   const main = { cwd: dir, agent: { kind: "main", name: "main" } };
-  await omp.emit("tool_result", { toolName: "task", details: { results: [{ agent: "nemo-quality", structuredOutput: { data: { verdict: "PASS" } } }] } }, main);
-  assert.deepEqual([...runs.values()][0].receipts.map((r) => [r.agent, r.verdict]), [["nemo-quality", "PASS"]]);
+  const sub = (name) => ({ cwd: dir, agent: { kind: "sub", id: name, name } });
+  const push = () => omp.emit("tool_call", { toolName: "bash", input: { command: "git push -u origin work" } }, main);
+  const pass = { verdict: "PASS", summary: "x", findings: [] };
+  omp.emit("tool_call", { toolName: "write", input: { path: path.join(dir, "b.js") } }, main);
+  fs.writeFileSync(path.join(dir, "b.js"), "export const b = 2;\n");
+
+  await yieldJson(omp, sub("nemo-implementer"), pass);
+  assert.equal([...runs.values()].flatMap((r) => r.receipts).length, 0, "only reviewers deliver receipts");
+  assert.match(push()?.reason ?? "", /nemo-quality: no verdict yet/);
+
+  await yieldJson(omp, sub("nemo-quality"), pass);
+  assert.deepEqual([...runs.values()].flatMap((r) => r.receipts.map((x) => [x.agent, x.verdict])), [["nemo-quality", "PASS"]]);
+  assert.equal(omp.emit("session_stop", {}, main), undefined);
+  assert.equal(push(), undefined);
 });
 
 test("ownership is judged relative to the repository, not parent folders", (t) => {
