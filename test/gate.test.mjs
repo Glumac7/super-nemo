@@ -947,3 +947,46 @@ test("after a final HUMAN_REVIEW_REQUIRED sn publish is allowed; draft-only stil
   }
   assert.equal(s.sh("gh pr create --draft --title x"), undefined, "existing draft shapes keep working");
 });
+
+const SN_ORIGIN_ONLY = /^SUPER-NEMO gate: final review requires human review; draft-only allows sn publish only to origin: omit --remote or pass --remote origin; a human publishes anywhere else\.$/;
+
+test("while draft-only, sn publish may only target origin; every other or unclear --remote is refused", async (t) => {
+  const s = await humanReview(t);
+  for (const args of ["", " --remote origin", " --remote=origin", ' --remote "origin"', " --remote 'origin'", " --title x --remote origin --no-pr"]) {
+    assert.equal(s.sh(`${SN} publish${args}`), undefined, args || "no --remote");
+  }
+  assert.equal(s.sh(`cd ${s.wt.dir} && ${SN} publish --remote origin`), undefined, "cd form to origin");
+  const refused = [" --remote other", " --remote=other", ' --remote "other"', " --remote 'other'", " --remote origin --remote other",
+    " --remote=origin --remote=other", " --remote origin --remote=other", " --remote", " --remote=", ' "--remote=other"', ' --remote "origin "',
+    " --remote origin2", " --remote --title", " --title x --remote"];
+  for (const args of refused) {
+    const out = s.sh(`${SN} publish${args}`);
+    assert.equal(out?.block, true, args);
+    assert.match(out.reason, SN_ORIGIN_ONLY, args);
+  }
+  assert.match(s.sh(`cd ${s.wt.dir} && ${SN} publish --remote=other`)?.reason ?? "", SN_ORIGIN_ONLY, "cd form to another remote");
+  const unclear = s.sh(`${SN} publish --remote="origin"`);
+  assert.equal(unclear?.block, true, "a partly quoted word is not one plain shell word");
+  assert.match(unclear.reason, UNCLEAR);
+  assert.equal(s.sh(`${SN} publish --remote origin`), undefined, "a refused command changes nothing");
+});
+
+test("outside draft-only, sn publish to another remote waits only for the review gates", async (t) => {
+  const s = worktreeSession(t);
+  s.spawn("nemo-implementer");
+  s.write(s.sub("nemo-implementer"), "a.js", SMALL);
+  assert.match(s.sh(`${SN} publish --remote other`)?.reason ?? "", /publication waits/);
+  await s.review("PASS", ...SPECIALISTS, "nemo-final-review");
+  for (const c of [`${SN} publish --remote other`, `${SN} publish --remote=other`, `${SN} publish --remote origin --remote other`]) assert.equal(s.sh(c), undefined, c);
+});
+
+test("the unclear-publish message points at a help command the gate does not block", (t) => {
+  const { dir } = repo(t);
+  const omp = fakeOmp();
+  register(omp.pi, { runs: new Map(), impeccable: null });
+  const reason = omp.emit("tool_call", { toolName: "bash", input: { command: "cd x; git push" } }, { cwd: dir, agent: { kind: "main" } })?.reason ?? "";
+  assert.match(reason, UNCLEAR);
+  assert.ok(reason.includes("`~/.super-nemo/current/sn --help`"), reason);
+  assert.ok(!reason.includes("sn publish --help"), reason);
+  assert.equal(publishes("~/.super-nemo/current/sn --help"), false, "the hinted command is not itself gated");
+});

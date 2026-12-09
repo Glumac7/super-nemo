@@ -32,9 +32,11 @@ function delta(a, b) {
   return d === 0 ? "0" : `${d > 0 ? "+" : ""}${d}${pct}`;
 }
 
+// Metrics without a source ran the installed copy; a --source run names its checkout's HEAD and whether it was dirty.
+const source = (m) => (m.source ? `${m.source.head ?? "unknown HEAD"}${m.source.dirty ? " (dirty)" : ""}` : "installed");
 const rows = [
   ["mode", before.mode, after.mode],
-  ["source", before.source?.head ?? "installed", after.source?.head ?? "installed"],
+  ["source", source(before), source(after)],
   ["passed", before.passed, after.passed],
   ["wall seconds", before.wallSeconds, after.wallSeconds],
   ["task calls", before.taskCalls, after.taskCalls],

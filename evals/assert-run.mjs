@@ -131,10 +131,12 @@ function readEntries(file) {
   });
 }
 
+// OMP writes advisor transcripts as `__advisor.<name>.jsonl` with the repository cwd and no parentSession; they are not main sessions.
 function mainSession(sessionsDir, repoDir) {
   const repoReal = fs.realpathSync(repoDir);
   const mains = [];
   for (const file of jsonlFiles(sessionsDir)) {
+    if (path.basename(file).startsWith("__advisor.")) continue;
     const entries = readEntries(file);
     const header = entries.find((e) => e.type === "session");
     if (!header || header.parentSession || typeof header.cwd !== "string") continue;

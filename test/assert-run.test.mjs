@@ -490,6 +490,35 @@ test("--metrics records mode, agents, task and tool calls, wall time and the usa
   assert.equal(m.source, null);
 });
 
+test("advisor transcripts are not main sessions, but their usage counts toward the totals", (t) => {
+  const r = smokeRepo(t);
+  const header = { type: "session", version: 3, id: "m1", timestamp: "2026-12-09T10:00:00.000Z", cwd: r.dir };
+  writeSession(path.join(r.sessions, "main.jsonl"), header, [
+    { type: "model_change", id: "a1", parentId: null, timestamp: "2026-12-09T10:00:01.000Z", model: "alpha/big" },
+    { type: "message", id: "a2", parentId: "a1", timestamp: "2026-12-09T10:00:02.000Z", message: { role: "user", content: [{ type: "text", text: "go" }] } },
+    assistant([toolCall("read")], usage(100, 10, 0.5)),
+    taskCall("nemo-quality"),
+  ]);
+  writeSession(path.join(r.sessions, "main", "Q.jsonl"), { cwd: r.dir, parentSession: "main.jsonl" }, [assistant([toolCall("grep")], usage(50, 5, 0.25))]);
+  // OMP's advisor transcripts carry the repository cwd and no parentSession, like a main session would.
+  writeSession(path.join(r.sessions, "main", "__advisor.nemo-implementer.jsonl"), { ...header, id: "adv1" }, [
+    assistant([{ type: "text", text: "looks fine" }], usage(20, 2, 0.125)),
+    assistant([toolCall("read", {}, "r2")], usage(30, 3, 0.125)),
+  ]);
+  writeSession(path.join(r.sessions, "main", "Q", "__advisor.nemo-quality.jsonl"), { ...header, id: "adv2" }, [assistant([{ type: "text", text: "ok" }], usage(10, 1))]);
+  const file = path.join(r.sessions, "metrics.json");
+  const res = assertRunArgs(["--metrics", file, "light", r.sessions, r.dir]);
+  assert.equal(res.code, 0, res.out);
+  assert.match(res.out, /smoke: PASS/);
+  assert.doesNotMatch(res.out, /expected exactly one main session/);
+  const m = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(m.passed, true);
+  assert.deepEqual(m.agents, { "nemo-quality": 1 });
+  assert.deepEqual(m.toolCalls, { main: 2, total: 4 });
+  assert.deepEqual(m.tokens, { input: 210, output: 21, cacheRead: 5, cacheWrite: 10, total: 246 });
+  assert.equal(m.cost, 1);
+});
+
 test("--metrics records null usage when the sessions recorded none, and a failed run with its reasons", (t) => {
   const r = smokeRepo(t);
   writeSession(path.join(r.sessions, "main.jsonl"), { cwd: r.dir }, [taskCall("nemo-implementer"), taskCall("nemo-quality")]);
@@ -704,6 +733,24 @@ test("compare.mjs prints before/after deltas of two metrics files", (t) => {
 
   fs.writeFileSync(after, JSON.stringify({ mode: "critical", passed: true }));
   assert.match(compare(before, after).out, /the runs used different modes \(normal vs critical\)/);
+});
+
+test("compare.mjs labels the source as installed, the checkout HEAD, HEAD (dirty) or unknown HEAD", (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-compare-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const label = (source) => {
+    const file = path.join(dir, "m.json");
+    fs.writeFileSync(file, JSON.stringify({ mode: "light", passed: true, ...(source === undefined ? {} : { source }) }));
+    const res = compare(file, file);
+    assert.equal(res.code, 0, res.err);
+    return res.out.split("\n").find((l) => l.startsWith("| source "))?.split("|").slice(1, -1).map((c) => c.trim())[1];
+  };
+  assert.equal(label(undefined), "installed");
+  assert.equal(label(null), "installed");
+  assert.equal(label({ path: "/src", head: "abc123", dirty: false }), "abc123");
+  assert.equal(label({ path: "/src", head: "abc123", dirty: true }), "abc123 (dirty)");
+  assert.equal(label({ path: "/src", head: null, dirty: false }), "unknown HEAD");
+  assert.equal(label({ path: "/src", head: null, dirty: true }), "unknown HEAD (dirty)");
 });
 
 test("compare.mjs exits 2 on bad usage and 1 on unreadable metrics", (t) => {
