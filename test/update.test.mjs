@@ -40,7 +40,7 @@ test("update fast-forwards, re-applies the recorded answers and reports the chan
   assert.equal(config.modelRoles["nemo-fast"], "alpha/small:low");
   assert.deepEqual(config.task.agentAdvisor, { "nemo-implementer": "off", "nemo-implementer-critical": "off" });
   assert.match(s.read("AGENTS.md"), /called SUPER-JAKE/);
-  assert.deepEqual(s.manifest().choices, { name: "jake", impl: "alpha/big:high", fast: "alpha/small:low", advisor: null, advisorCritical: null, review: "beta/sol:high", approval: "always-ask", evalApproval: "prompt" });
+  assert.deepEqual(s.manifest().choices, { name: "jake", impl: "alpha/big:high", fast: "alpha/small:low", advisor: null, advisorCritical: null, review: "beta/sol:high", finalReview: null, approval: "always-ask", evalApproval: "prompt" });
 });
 
 test("update adds performance routing to a legacy unowned install and uninstall removes only the new mapping", async (t) => {
@@ -457,6 +457,43 @@ test("update removes the link of a skill the new revision no longer ships, and u
 
   const un = s.run(path.join(s.clone, "sn"), ["uninstall"]);
   assert.equal(un.code, 0, un.out);
+  assert.deepEqual(snapshot(s.home), before);
+});
+
+test("updating an install that had nemo-architect removes its agent and skill links and keeps the chosen final reviewer", async (t) => {
+  const s = sandbox(t);
+  const r = remote(t);
+  r.commit("previous revision with the architecture reviewer", (w) => {
+    fs.writeFileSync(path.join(w, "agents", "nemo-architect.md"), "---\nname: nemo-architect\ndescription: architecture reviewer\nmodel: \"@nemo-review\"\n---\nReview architecture.\n");
+    addSkill("nemo-architecture-review")(w);
+  });
+  const before = snapshot(s.home);
+  const installed = await s.bootstrap(["--yes", "--no-smoke", "--final-review", "beta/sol"], { SN_REPO_URL: r.url });
+  assert.equal(installed.code, 0, installed.out);
+  const agent = path.join(s.agentDir, "agents", "nemo-architect.md");
+  const skill = path.join(s.agentDir, "skills", "nemo-architecture-review");
+  assert.ok(fs.lstatSync(agent).isSymbolicLink());
+  assert.ok(fs.lstatSync(skill).isSymbolicLink());
+
+  r.commit("fold nemo-architect into nemo-quality", (w) => {
+    fs.rmSync(path.join(w, "agents", "nemo-architect.md"));
+    fs.rmSync(path.join(w, "skills", "nemo-architecture-review"), { recursive: true });
+  });
+  const res = s.run(path.join(s.clone, "sn"), ["update"]);
+  assert.equal(res.code, 0, res.out);
+  for (const link of [agent, skill]) {
+    assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined, link);
+    assert.ok(!s.manifest().symlinks.includes(link), link);
+  }
+  const config = YAML.parse(s.read("config.yml"));
+  assert.equal(config.modelRoles["nemo-final-review"], "beta/sol:high", "update re-applies the recorded final reviewer");
+  assert.equal(config.task.agentModelOverrides["nemo-final-review"], "@nemo-final-review");
+  assert.equal(s.manifest().choices.finalReview, "beta/sol:high");
+  const status = s.run(path.join(s.clone, "sn"), ["status"]);
+  assert.match(status.out, /Links: OK/);
+  assert.match(status.out, /Final reviewer +sol - high/);
+
+  assert.equal(s.run(path.join(s.clone, "sn"), ["uninstall"]).code, 0);
   assert.deepEqual(snapshot(s.home), before);
 });
 

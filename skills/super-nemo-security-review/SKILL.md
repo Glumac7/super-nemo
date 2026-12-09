@@ -21,4 +21,4 @@ Check:
 Use provided security-tool output (e.g. `npm audit`, semgrep, gitleaks); if none ran, say so.
 State which trust boundaries and reachable paths were actually inspected; a missing test or unavailable security tool limits confidence, not proof of a vulnerability.
 
-Output: verdict `PASS` | `FIX_REQUIRED`, then per finding: `severity` (critical/high/medium/low), `location` (file:line), `evidence`, `attack/failure scenario`, `remediation`, `confidence` (0-1). Don't invent vulnerabilities to produce findings; mark unverified concerns as such.
+Output: verdict `PASS` | `FIX_REQUIRED`, then per finding: `severity` (critical/high/medium/low), `location` (file:line), `evidence`, `attack/failure scenario`, `remediation`, `confidence` (0-1). Conclusive static evidence at the cited `file:line` is enough for a finding. Add `repro` (command plus expected vs observed) only when a safe, local, non-destructive reproduction exists; never against real systems, credentials or production data. Don't invent vulnerabilities to produce findings; mark unverified concerns as such.

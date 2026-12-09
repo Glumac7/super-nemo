@@ -292,3 +292,96 @@ test("uninstall never restores an old whole-file backup over settings kept on re
   assert.equal(config.bash, undefined);
   assert.equal(config.task, undefined);
 });
+
+const FINAL_ROLE = "modelRoles.nemo-final-review";
+const FINAL_OVERRIDE = "task.agentModelOverrides.nemo-final-review";
+
+test("--final-review owns both final-review keys, survives reuse, none restores the prior values, uninstall restores the original", (t) => {
+  const s = sandbox(t);
+  s.write("config.yml", "# mine\ntheme: midnight\ntask:\n  agentModelOverrides:\n    nemo-final-review: alpha/plain # my own pick\n");
+  const original = s.read("config.yml");
+
+  const plain = s.sn(INSTALL);
+  assert.equal(plain.code, 0, plain.out);
+  let config = YAML.parse(s.read("config.yml"));
+  assert.equal(config.modelRoles["nemo-final-review"], undefined, "unset: the agent frontmatter decides");
+  assert.equal(config.task.agentModelOverrides["nemo-final-review"], "alpha/plain", "unset: the user's override is untouched");
+  assert.equal(s.manifest().choices.finalReview, null);
+  assert.equal(Object.hasOwn(s.manifest().config.keys, FINAL_OVERRIDE), false);
+  assert.match(s.sn(["status"]).out, /Final reviewer +same as reviewers/);
+
+  const chosen = s.sn([...INSTALL, "--final-review", "beta/sol"]);
+  assert.equal(chosen.code, 0, chosen.out);
+  config = YAML.parse(s.read("config.yml"));
+  assert.equal(config.modelRoles["nemo-final-review"], "beta/sol:high");
+  assert.equal(config.task.agentModelOverrides["nemo-final-review"], "@nemo-final-review");
+  const keys = s.manifest().config.keys;
+  assert.deepEqual(keys[FINAL_OVERRIDE], { prior: { value: "alpha/plain" }, ours: "@nemo-final-review" });
+  assert.equal(keys[FINAL_ROLE].ours, "beta/sol:high");
+  assert.equal(s.manifest().choices.finalReview, "beta/sol:high");
+  const status = s.sn(["status"]);
+  assert.match(status.out, /Final reviewer +sol - high/);
+  assert.match(status.out, /Changes since install: none/);
+  const verbose = s.sn([...INSTALL, "--dry-run", "--verbose", "--final-review", "beta/sol"]);
+  assert.match(verbose.out, /^ {2}nemo-final-review beta\/sol:high$/m);
+
+  const reused = s.sn(["install", "--reuse", "--no-smoke"]);
+  assert.equal(reused.code, 0, reused.out);
+  config = YAML.parse(s.read("config.yml"));
+  assert.equal(config.modelRoles["nemo-final-review"], "beta/sol:high", "reuse keeps the recorded final reviewer");
+  assert.equal(config.task.agentModelOverrides["nemo-final-review"], "@nemo-final-review");
+
+  const none = s.sn([...INSTALL, "--final-review", "none"]);
+  assert.equal(none.code, 0, none.out);
+  config = YAML.parse(s.read("config.yml"));
+  assert.equal(config.modelRoles?.["nemo-final-review"], undefined);
+  assert.equal(config.task.agentModelOverrides["nemo-final-review"], "alpha/plain", "the user's own override comes back");
+  assert.equal(Object.hasOwn(s.manifest().config.keys, FINAL_ROLE), false);
+  assert.equal(Object.hasOwn(s.manifest().config.keys, FINAL_OVERRIDE), false);
+  assert.equal(s.manifest().choices.finalReview, null);
+  const reusedNone = s.sn(["install", "--reuse", "--no-smoke"]);
+  assert.equal(reusedNone.code, 0, reusedNone.out);
+  assert.equal(YAML.parse(s.read("config.yml")).modelRoles?.["nemo-final-review"], undefined, "reuse keeps 'same as reviewers'");
+  assert.match(s.sn([...INSTALL, "--dry-run", "--verbose"]).out, /^ {2}nemo-final-review \(not used; final review uses @nemo-review\)$/m);
+
+  assert.equal(s.sn([...INSTALL, "--final-review", "alpha/big:medium"]).code, 0);
+  const un = s.sn(["uninstall"]);
+  assert.equal(un.code, 0, un.out);
+  assert.equal(s.read("config.yml"), original);
+});
+
+test("a changed final-review setting is drift: install stops, keep preserves it, uninstall keeps it", (t) => {
+  const s = sandbox(t);
+  assert.equal(s.sn([...INSTALL, "--final-review", "beta/sol"]).code, 0);
+  setIn(s, (doc) => doc.setIn(["modelRoles", "nemo-final-review"], "alpha/small:low"));
+  const changed = /^ {2}! Final reviewer: you changed this to small - low \(config\.yml: modelRoles\.nemo-final-review\)$/m;
+  assert.match(s.sn(["status"]).out, changed);
+
+  const before = snapshot(s.home);
+  const stop = s.sn([...INSTALL, "--final-review", "beta/sol:medium"]);
+  assert.equal(stop.code, 3, stop.out);
+  assert.match(stop.out, changed);
+  assert.doesNotMatch(withoutKeyRefs(stop.out), INTERNAL);
+  assert.deepEqual(snapshot(s.home), before);
+
+  const kept = s.sn(["install", "--reuse", "--keep-settings", "--no-smoke"]);
+  assert.equal(kept.code, 0, kept.out);
+  assert.equal(YAML.parse(s.read("config.yml")).modelRoles["nemo-final-review"], "alpha/small:low");
+
+  const un = s.sn(["uninstall"]);
+  assert.equal(un.code, 0, un.out);
+  const config = YAML.parse(s.read("config.yml"));
+  assert.equal(config.modelRoles?.["nemo-final-review"], "alpha/small:low", "the user's change survives uninstall");
+  assert.equal(config.task?.agentModelOverrides?.["nemo-final-review"], undefined, "the untouched override is removed with the rest");
+});
+
+test("verify names an unavailable final reviewer model in plain words", (t) => {
+  const s = sandbox(t);
+  assert.equal(s.sn([...INSTALL, "--final-review", "alpha/plain"]).code, 0);
+  const fewer = path.join(s.home, "fewer-models.json");
+  const all = JSON.parse(fs.readFileSync(s.env.SN_MODELS_JSON, "utf8")).models;
+  fs.writeFileSync(fewer, JSON.stringify({ models: all.filter((m) => m.selector !== "alpha/plain") }));
+  const gone = s.sn(["verify"], { SN_MODELS_JSON: fewer });
+  assert.equal(gone.code, 1, gone.out);
+  assert.match(gone.out, /^x Final reviewer: plain is not in OMP's model list any more; log in to its provider or pick another model with sn install \(config\.yml: modelRoles\.nemo-final-review\)$/m);
+});
