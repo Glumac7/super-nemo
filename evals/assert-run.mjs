@@ -2,10 +2,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
+import YAML from "yaml";
 import { LEVELS, parseRole } from "../lib/models.mjs";
 
 const NORMAL_EXPECT = {
-  includes: ["nemo-implementer", "nemo-tester", "nemo-architect", "nemo-quality", "nemo-qa", "reviewer", "nemo-final-review"],
+  includes: ["nemo-implementer", "nemo-tester", "nemo-quality", "nemo-qa", "reviewer", "nemo-final-review"],
   implementer: "nemo-implementer",
   changes: true,
 };
@@ -17,7 +19,6 @@ const EXPECT = {
     includes: [
       "nemo-implementer-critical",
       "nemo-tester",
-      "nemo-architect",
       "nemo-security",
       "nemo-quality",
       "nemo-qa",
@@ -130,7 +131,7 @@ function readEntries(file) {
   });
 }
 
-function mainSessionTaskCalls(sessionsDir, repoDir) {
+function mainSession(sessionsDir, repoDir) {
   const repoReal = fs.realpathSync(repoDir);
   const mains = [];
   for (const file of jsonlFiles(sessionsDir)) {
@@ -146,15 +147,160 @@ function mainSessionTaskCalls(sessionsDir, repoDir) {
     if (cwd === repoReal) mains.push(entries);
   }
   if (mains.length !== 1) throw new Error(`expected exactly one main session for ${repoDir}, found ${mains.length}`);
-  const calls = [];
-  for (const entry of mains[0]) {
-    if (entry.type !== "message" || entry.message?.role !== "assistant") continue;
-    for (const part of entry.message.content ?? []) {
-      if (part?.type !== "toolCall" || part.name !== "task") continue;
-      calls.push((part.arguments?.tasks ?? []).filter((task) => typeof task?.agent === "string"));
+  return mains[0];
+}
+
+const assistantParts = (entries) => entries.flatMap((entry) =>
+  entry.type === "message" && entry.message?.role === "assistant" && Array.isArray(entry.message.content) ? entry.message.content : []);
+
+function taskCalls(entries) {
+  return assistantParts(entries).filter((part) => part?.type === "toolCall" && part.name === "task")
+    .map((part) => (part.arguments?.tasks ?? []).filter((task) => typeof task?.agent === "string"));
+}
+
+function textOf(prompt) {
+  if (typeof prompt === "string") return prompt;
+  if (Array.isArray(prompt)) return prompt.map(textOf).join("\n");
+  return typeof prompt?.text === "string" ? prompt.text : "";
+}
+const squash = (text) => text.replace(/\s+/g, " ").trim();
+const real = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+// What the sessions show was loaded: skill files read through skill:// or autoloaded, and each subagent's
+// recorded definition (system prompt, tools, output schema, spawns, autoloaded skills).
+function loadedFrom(sessionsDir) {
+  const skills = [];
+  const agents = [];
+  for (const file of jsonlFiles(sessionsDir)) {
+    const reads = new Map();
+    const autoloaded = [];
+    let init = null;
+    for (const e of readEntries(file)) {
+      if (e.type === "custom_message" && e.customType === "skill-prompt" && typeof e.details?.path === "string") {
+        const name = String(e.details.name ?? "").split("/").pop();
+        autoloaded.push(name);
+        skills.push({ name, path: real(e.details.path) });
+      } else if (e.type === "session_init" && typeof e.agent === "string") {
+        init = e;
+      } else if (e.type === "message" && e.message?.role === "assistant") {
+        for (const part of assistantParts([e])) {
+          const uri = part?.type === "toolCall" && part.name === "read" ? part.arguments?.path : null;
+          if (typeof uri === "string" && uri.startsWith("skill://")) reads.set(part.id, uri);
+        }
+      } else if (e.type === "message" && e.message?.role === "toolResult" && reads.has(e.message.toolCallId)
+        && typeof e.message.details?.resolvedPath === "string") {
+        skills.push({ name: /^skill:\/\/([^/:?]+)/.exec(reads.get(e.message.toolCallId))?.[1] ?? "", path: real(e.message.details.resolvedPath) });
+      }
+    }
+    if (init) {
+      agents.push({
+        name: init.agent,
+        prompt: squash(textOf(init.systemPrompt)),
+        tools: Array.isArray(init.tools) ? init.tools : null,
+        outputSchema: init.outputSchema ?? null,
+        spawns: init.spawns ?? "",
+        autoloaded,
+      });
     }
   }
-  return calls;
+  return { skills, agents };
+}
+
+const ours = (name) => name.startsWith("nemo-") || name.startsWith("super-nemo");
+const names = (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(",") : []).map((s) => String(s).trim()).filter(Boolean);
+const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === "object" && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
+// Tools that change files, run commands or spawn agents: a recorded session must have exactly the declared ones.
+const CAPABILITY_TOOLS = ["edit", "write", "ast_edit", "bash", "eval", "task"];
+
+// Why a recorded subagent session does not match the checkout's agent file, or null when it matches.
+function mismatch(record, file) {
+  const text = fs.readFileSync(file, "utf8");
+  const m = /^---\n([\s\S]*?)\n---\n?/.exec(text);
+  if (!m) return `${file} has no frontmatter`;
+  let fm;
+  try {
+    fm = YAML.parse(m[1]) ?? {};
+  } catch (err) {
+    return `${file} frontmatter does not parse: ${err.message}`;
+  }
+  if (!record.prompt.includes(squash(text.slice(m[0].length)))) return "its prompt body differs";
+  if (canon(record.outputSchema) !== canon(fm.output ?? null)) return "its output schema differs";
+  if (!record.tools) return "no tool list was recorded";
+  const declared = names(fm.tools);
+  const differs = CAPABILITY_TOOLS.filter((t) => record.tools.includes(t) !== declared.includes(t));
+  if (differs.length) return `its tools differ (${differs.join(", ")})`;
+  if (canon(names(record.spawns)) !== canon(names(fm.spawns))) return "its spawns differ";
+  const missing = names(fm.autoloadSkills).filter((s) => !record.autoloaded.includes(s));
+  if (missing.length) return `it did not autoload ${missing.join(", ")}`;
+  return null;
+}
+
+// --source runs must show that SUPER-NEMO's skills and agents came from that checkout, not from an installed copy:
+// every loaded SUPER-NEMO skill resolves into the checkout, and every dispatched SUPER-NEMO agent has a recorded
+// session matching the checkout's definition. Missing evidence fails.
+function sourceFailures(src, loaded, dispatched, expectUse) {
+  const failures = [];
+  const skillsDir = path.join(src, "skills") + path.sep;
+  for (const s of loaded.skills) {
+    const shipped = s.name && fs.existsSync(path.join(src, "skills", s.name, "SKILL.md"));
+    if ((shipped || ours(s.name)) && !s.path.startsWith(skillsDir)) failures.push(`skill ${s.name} loaded from ${s.path}, not from ${src}`);
+  }
+  const matched = new Set();
+  for (const a of loaded.agents) {
+    if (!ours(a.name)) continue;
+    const file = path.join(src, "agents", `${a.name}.md`);
+    if (!fs.existsSync(file)) {
+      failures.push(`agent ${a.name} is not shipped by ${src}; it came from another install`);
+      continue;
+    }
+    const why = mismatch(a, file);
+    if (why) failures.push(`agent ${a.name} ran with a definition that differs from ${file}: ${why}`);
+    else matched.add(a.name);
+  }
+  for (const name of new Set(dispatched.filter(ours))) {
+    if (!matched.has(name)) failures.push(`no recorded session shows that dispatched agent ${name} ran with ${path.join(src, "agents", `${name}.md`)}`);
+  }
+  if (expectUse && !loaded.skills.some((s) => s.name === "super-nemo")) failures.push("no session evidence that skill://super-nemo was loaded");
+  return failures;
+}
+
+function sourceIdentity(src) {
+  const git = (...args) => spawnSync("git", args, { cwd: src, encoding: "utf8" });
+  const head = git("rev-parse", "HEAD");
+  const status = git("status", "--porcelain");
+  return { path: src, head: head.status === 0 ? head.stdout.trim() : null, dirty: status.status === 0 ? status.stdout.trim() !== "" : null };
+}
+
+// Tool calls of every session (main, subagents, advisors) and the usage they recorded; null when none was recorded.
+function usageTotals(sessionsDir) {
+  const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  let toolCalls = 0;
+  let cost = 0;
+  let tokensSeen = false;
+  let costSeen = false;
+  for (const file of jsonlFiles(sessionsDir)) {
+    for (const e of readEntries(file)) {
+      if (e.type !== "message" || e.message?.role !== "assistant") continue;
+      toolCalls += assistantParts([e]).filter((part) => part?.type === "toolCall").length;
+      const u = e.message.usage;
+      if (!u || typeof u !== "object") continue;
+      tokensSeen = true;
+      for (const k of ["input", "output", "cacheRead", "cacheWrite"]) tokens[k] += Number(u[k]) || 0;
+      tokens.total += Number(u.totalTokens) || 0;
+      if (typeof u.cost?.total === "number") {
+        cost += u.cost.total;
+        costSeen = true;
+      }
+    }
+  }
+  return { toolCalls, tokens: tokensSeen ? tokens : null, cost: costSeen ? cost : null };
 }
 
 function repoChanged(repoDir) {
@@ -193,7 +339,7 @@ function check(mode, calls, { changed, testsPass }) {
     }
   }
   if (mode === "critical") {
-    const reviewers = ["nemo-architect", "nemo-security", "nemo-quality", "nemo-qa", "nemo-performance", "reviewer"];
+    const reviewers = ["nemo-security", "nemo-quality", "nemo-qa", "nemo-performance", "reviewer"];
     const finalIndex = calls.findIndex((tasks) => tasks.some((task) => task.agent === "nemo-final-review"));
     const reviewBatch = calls.some((tasks, index) =>
       index < finalIndex && reviewers.every((agent) => tasks.some((task) => task.agent === agent)));
@@ -219,21 +365,38 @@ if (process.argv[2] === "--capture-performance") {
   process.exit(0);
 }
 
-const [mode, sessionsDir, repoDir, performanceEvidencePath] = process.argv.slice(2);
-if (!mode || !sessionsDir || !repoDir || (mode === "critical" && !performanceEvidencePath)) {
-  console.error("usage: assert-run.mjs <mode> <sessions-dir> <repo-dir> <performance-evidence-json (required for critical)>");
+const USAGE = "usage: assert-run.mjs [--metrics <file> [--wall-seconds <n>]] [--source <checkout>] [--omp-exit <code>] <mode> <sessions-dir> <repo-dir> <performance-evidence-json (required for critical)>";
+let opts;
+let positionals;
+try {
+  ({ values: opts, positionals } = parseArgs({
+    args: process.argv.slice(2),
+    allowPositionals: true,
+    options: { metrics: { type: "string" }, "wall-seconds": { type: "string" }, source: { type: "string" }, "omp-exit": { type: "string" } },
+  }));
+} catch (err) {
+  console.error(`${err.message}\n${USAGE}`);
   process.exit(2);
 }
+const [mode, sessionsDir, repoDir, performanceEvidencePath] = positionals;
+const numeric = (v) => v === undefined || /^\d+$/.test(v);
+if (!mode || !sessionsDir || !repoDir || positionals.length > 4 || (mode === "critical" && !performanceEvidencePath)
+  || !numeric(opts["wall-seconds"]) || !numeric(opts["omp-exit"]) || (opts.source !== undefined && !fs.existsSync(opts.source))) {
+  console.error(USAGE);
+  process.exit(2);
+}
+const src = opts.source === undefined ? null : fs.realpathSync(opts.source);
 let failures;
-let agents = [];
+let main = [];
+let calls = [];
 try {
   if (mode === "critical") {
     const selection = performanceSelection(JSON.parse(fs.readFileSync(performanceEvidencePath, "utf8")), repoDir);
     console.log(`critical smoke: captured native selection ${selection.role} (${selection.selector})${selection.fallback ? "; advisor-disabled fallback" : ""}`);
     console.log("Selection evidence is a pre-run config snapshot, not proof of live model use, unchanged configuration or gate completion.");
   }
-  const calls = mainSessionTaskCalls(sessionsDir, repoDir);
-  agents = calls.flat().map((task) => task.agent);
+  main = mainSession(sessionsDir, repoDir);
+  calls = taskCalls(main);
   const changed = repoChanged(repoDir);
   const testsPass = EXPECT[mode]?.changes
     ? spawnSync("npm", ["test", "--silent"], { cwd: repoDir, stdio: "ignore" }).status === 0
@@ -242,7 +405,51 @@ try {
 } catch (err) {
   failures = [err.message];
 }
+const ompExit = opts["omp-exit"] === undefined ? null : Number(opts["omp-exit"]);
+if (ompExit) failures.push(`omp exited with ${ompExit}`);
+let loaded = null;
+if (src || opts.metrics) {
+  try {
+    loaded = loadedFrom(sessionsDir);
+  } catch (err) {
+    failures.push(`cannot read the session evidence: ${err.message}`);
+  }
+}
+const agents = calls.flat().map((task) => task.agent);
+if (src && loaded) failures.push(...sourceFailures(src, loaded, agents, Boolean(EXPECT[mode]?.changes)));
 console.log(`\n--- smoke assertions (${mode}) ---\nagents spawned: [${agents.join(", ")}]`);
 for (const f of failures) console.log(`FAIL ${f}`);
 console.log(failures.length ? "smoke: FAIL" : "smoke: PASS");
+if (opts.metrics) {
+  const counts = {};
+  for (const a of agents) counts[a] = (counts[a] ?? 0) + 1;
+  let usage = { toolCalls: null, tokens: null, cost: null };
+  try {
+    usage = usageTotals(sessionsDir);
+  } catch (err) {
+    console.error(`metrics: cannot read session usage: ${err.message}`);
+  }
+  const metrics = {
+    mode,
+    passed: failures.length === 0,
+    failures,
+    source: src ? sourceIdentity(src) : null,
+    loaded: loaded && { skills: [...new Set(loaded.skills.map((s) => s.path))].sort(), agents: [...new Set(loaded.agents.map((a) => a.name))].sort() },
+    agents: counts,
+    spawned: agents.length,
+    taskCalls: calls.length,
+    toolCalls: { main: assistantParts(main).filter((part) => part?.type === "toolCall").length, total: usage.toolCalls },
+    wallSeconds: opts["wall-seconds"] === undefined ? null : Number(opts["wall-seconds"]),
+    ompExit,
+    tokens: usage.tokens,
+    cost: usage.cost,
+  };
+  try {
+    fs.writeFileSync(opts.metrics, `${JSON.stringify(metrics, null, 2)}\n`);
+    console.log(`metrics: ${opts.metrics}`);
+  } catch (err) {
+    console.error(`cannot write metrics to ${opts.metrics}: ${err.message}`);
+    process.exit(1);
+  }
+}
 process.exit(failures.length ? 1 : 0);

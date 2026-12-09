@@ -2,7 +2,7 @@
 
 A risk-routed coding workflow for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`). Once installed, it runs inside OMP whenever you ask for a change to a Git repository: small changes get a short path, risky ones get a dedicated tester, independent reviewers and a human-review handoff. It is OMP configuration (skills, agents, an extension), not a library you add to your project.
 
-The authoritative workflow is [`skills/super-nemo/SKILL.md`](skills/super-nemo/SKILL.md). This README covers installing, using and maintaining it.
+The authoritative workflow is [`skills/super-nemo/`](skills/super-nemo/): a short router ([`SKILL.md`](skills/super-nemo/SKILL.md)) plus on-demand rule files it names. This README covers installing, using and maintaining it.
 
 ## Install
 
@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/Glumac7/super-nemo/main/install.sh 
 
 This clones to `~/.super-nemo/repo` and proposes models and settings. You confirm them or change them per role, then approve the plan before your OMP config changes. From your own clone, run `./sn install` instead. `--yes` accepts the proposed defaults **and runs the paid live smoke test** unless you also pass `--no-smoke`.
 
-Install links the skills, agents and `extensions/super-nemo.js` into `~/.omp/agent/` (or `~/.omp/profiles/<name>/agent/` with `--profile`) and points `~/.super-nemo/current` at the checkout. It sets the model roles `default` and `nemo-review`, adds `advisor`, `advisor-critical` and `nemo-fast` when you select them, and adds the `AGENTS.md` block, the advisor watchdog and bash allow/deny patterns. It also creates `~/.local/bin/sn` but never edits shell startup files. If `~/.local/bin` is not on `PATH`, use `~/.super-nemo/repo/sn`.
+Install links the skills, agents and `extensions/super-nemo.js` into `~/.omp/agent/` (or `~/.omp/profiles/<name>/agent/` with `--profile`) and points `~/.super-nemo/current` at the checkout. It sets the model roles `default` and `nemo-review`, adds `advisor`, `advisor-critical`, `nemo-fast` and `nemo-final-review` when you select them, and adds the `AGENTS.md` block, the advisor watchdog and bash allow/deny patterns. It also creates `~/.local/bin/sn` but never edits shell startup files. If `~/.local/bin` is not on `PATH`, use `~/.super-nemo/repo/sn`.
 
 > [!WARNING]
 > **Approval defaults are permissive.** Install keeps your existing `tools.approvalMode`. If none is set, it uses `yolo`, and OMP runs commands without asking. Pass `--approval write` or `--approval always-ask` to keep prompts. Eval approval is a separate setting: the fresh default `allow` runs eval code without confirmation, even under `write` or `always-ask`. Use `--eval-approval prompt`, or answer no, to keep the prompt.
@@ -35,7 +35,7 @@ Change requests trigger the workflow automatically. Questions and code reading d
 | Mode | When | Path |
 | --- | --- | --- |
 | LIGHT | Tiny, isolated, low-risk | Implement directly → checks → one `nemo-quality` review |
-| NORMAL | Most features, bug fixes, refactors | `nemo-implementer` with advisor → `nemo-tester` → checks → architect, quality, QA and native `reviewer` (plus `nemo-failures` if error handling changed) → `nemo-final-review` |
+| NORMAL | Most features, bug fixes, refactors | `nemo-implementer` with advisor → `nemo-tester` → checks → quality (including architecture), QA and native `reviewer` (plus `nemo-failures` if error handling changed) → `nemo-final-review` |
 | CRITICAL | Auth, secrets, PII, migrations, infra/deploy, permissions, money | `nemo-implementer-critical` with a stronger advisor → tester (including abuse cases) → checks including security tooling → NORMAL reviewers plus `nemo-security` and `nemo-performance` → final review → **human review required** |
 
 Rules that hold in every mode:
@@ -43,15 +43,17 @@ Rules that hold in every mode:
 - **Scope contract.** Before work, the orchestrator records the requested outcome, acceptance criteria, non-goals and allowed production/test paths. Agents can't widen it. Material changes to the outcome, architecture, security risk or public contracts need your decision.
 - **Approach check** (NORMAL/CRITICAL). Before implementing, the orchestrator asks whether a simpler sound approach reaches the same outcome. It asks again when an assumption fails or new repositories, dependencies or contracts become necessary. CRITICAL also repeats it before costly or hard-to-reverse steps.
 - **Separate authorship.** Authors never approve their own work. In NORMAL/CRITICAL, implementers own production code. After the source is integrated, `nemo-tester` writes only allowlisted tests and fixtures, in a disposable copy of that exact source. The orchestrator verifies the source snapshot is unchanged and applies only validated test changes. This is a workflow rule, not an OS sandbox.
-- **Local by default.** Work happens on a non-protected branch, and changes stay local. Only an explicit request in the session lets the orchestrator commit, push the feature branch and open a **draft** PR. It never merges, deploys or marks a PR ready.
+- **Local by default.** Work happens on a non-protected branch, and changes stay local. Only an explicit request in the session lets the orchestrator commit and run `sn publish`, which pushes the feature branch and opens a **draft** PR. It never merges, deploys or marks a PR ready.
+- **Proof-backed findings.** A reviewer finding is fixed only after the orchestrator confirms it: it reruns the finding's `repro` (command plus expected vs observed) or reads the cited `file:line`. Unconfirmed findings are recorded as refuted, with the reason, and not fixed.
 - **Gates not run.** Infrastructure failures (quota, auth, timeout) leave a gate *not run*, never passed.
 
 **Mechanical gates** ([`lib/gate.mjs`](lib/gate.mjs), loaded by the extension) back up a narrower subset of these rules through OMP tool hooks:
 
 - No agent may read or write `.env`, key, `.npmrc`/`.netrc` or credential files. This includes this repo's own `.npmrc`.
 - Per-role write limits apply. Testers write only test paths, implementers never write tests, and `nemo-qa`/`nemo-performance` can't change files from the shell.
-- `git push` and `gh pr create` are refused until the hook's recorded reviews clear. In NORMAL/CRITICAL it checks each required reviewer's last recorded receipt: the final review's must be PASS or HUMAN_REVIEW_REQUIRED on the current code, and the others' must be PASS. A verdict is only skipped as a repeat when the same reviewer, verdict and code state were already recorded, so a fix that gets re-reviewed is recorded again; it doesn't replace the workflow's own review requirements. Docs-only changes open no mechanical review gate (the workflow's own requirements and any draft-only limit still apply). In LIGHT, `nemo-quality` only needs a recorded verdict. The diff's own risk sets a minimum mode.
-- After a final HUMAN_REVIEW_REQUIRED on code that differs from the run's tracked starting point, that OMP process accepts only pushes to feature branches on `origin` (not main, master or the branch named by local `origin/HEAD`; no force, delete or tags) and `gh pr create` with `--draft` or `-d` first. A human marks the PR ready and merges. An OMP restart clears this limit.
+- `sn publish`, `git push` and `gh pr create` are refused until the hook's recorded reviews clear. In NORMAL/CRITICAL it checks each required reviewer's last recorded receipt: the final review's must be PASS or HUMAN_REVIEW_REQUIRED on the current code, and the others' must be PASS. A verdict is only skipped as a repeat when the same reviewer, verdict and code state were already recorded, so a fix that gets re-reviewed is recorded again; it doesn't replace the workflow's own review requirements. Docs-only changes open no mechanical review gate (the workflow's own requirements and any draft-only limit still apply). In LIGHT, `nemo-quality` only needs a recorded verdict. The diff's own risk sets a minimum mode.
+- `sn publish` counts only as one plain command that names the launcher by an explicit path (`~/.super-nemo/current/sn publish …`, `/abs/path/sn publish …`, `./sn publish …` or `cd <repo> && <that path> publish …`, with no chaining or substitution) resolving to this checkout's `sn`. Bare `sn publish` from `PATH` and other shapes are refused.
+- After a final HUMAN_REVIEW_REQUIRED on code that differs from the run's tracked starting point, that OMP process accepts only `sn publish`, pushes to feature branches on `origin` (not main, master or the branch named by local `origin/HEAD`; no force, delete or tags) and `gh pr create` with `--draft` or `-d` first. A human marks the PR ready and merges. An OMP restart clears this limit.
 - These checks read command text and local git refs and config, not the remote, and have known bypasses (for example `gh` pushing on its own, push URL rewrites, or a stale `origin/HEAD`). Remote branch protection and human review are the real enforcement.
 
 If the gate module fails to load, OMP shows a warning and the rules fall back to instructions only. The hooks only see recognized tool calls and are heuristics against same-user processes, not a sandbox.
@@ -63,8 +65,11 @@ sn status      # installed state, chosen models, settings changed since install
 sn verify      # check links and skills; --smoke also runs live light + normal evals
 sn update      # fast-forward the checkout, reapply your recorded answers
 sn uninstall   # remove what install added, restore settings where safe
+sn publish     # in a repo: push the current feature branch and open a draft PR
 sn --help      # all flags
 ```
+
+`sn publish [--remote <name>] [--base <branch>] [--title <t>] [--body-file <f>] [--no-pr]` works with any Git host. It refuses a detached HEAD, `main`, `master`, the remote's default branch and the base, needs exactly one push URL and pushes only `HEAD:refs/heads/<branch>` (no force, no tags, no submodule recursion). It opens the draft PR only when the push URL is on GitHub and `gh` is on `PATH`; otherwise it prints why it skipped that step and exits 0. Exit codes: `0` ok, `1` failed, `2` bad usage.
 
 Key flags:
 
@@ -76,6 +81,7 @@ Key flags:
 | `--reuse` | Install: reuse recorded answers |
 | `--name <name>` | Rename the workflow to SUPER-`<NAME>`. `super-nemo` prefixes keep working |
 | `--impl`, `--fast`, `--advisor`, `--advisor-critical`, `--review` | Pick a model per role (`sel[:thinking]`) |
+| `--final-review <sel[:thinking]\|none>` | Model for `nemo-final-review`, for example another vendor than the reviewers. `none` (the default) uses the reviewers' model |
 | `--keep-settings` / `--overwrite-drift` | Resolve drift non-interactively. The two can't be combined |
 | `--no-smoke` | Skip the post-install live test |
 | `--pull-only` | Update: fast-forward only, don't reapply |
@@ -102,14 +108,14 @@ Gotchas:
 
 | Path | Contents |
 | --- | --- |
-| `skills/super-nemo/` | The workflow ([`SKILL.md`](skills/super-nemo/SKILL.md)) and the fallback PR template |
+| `skills/super-nemo/` | The workflow ([`SKILL.md`](skills/super-nemo/SKILL.md) router and its on-demand rule files) and the fallback PR template |
 | `skills/nemo-*-review/`, `skills/super-nemo-security-review/` | Review skills used by the reviewer agents |
 | `agents/` | Implementer, tester and reviewer agent definitions |
 | `extensions/super-nemo.js` | OMP extension: mechanical gates and the update notice |
 | `standards/ENGINEERING.md`, `blocks/AGENTS.md` | Engineering baseline and the block installed into `AGENTS.md` |
 | `watchdog/` | Advisor guidance (`WATCHDOG.md`/`.yml`) |
 | `config/deny-patterns.json` | Bash allow/deny patterns added to OMP config |
-| `sn`, `install.sh`, `lib/` | CLI and installer (`lib/sn.mjs` entry point) and gate logic |
+| `sn`, `install.sh`, `lib/` | CLI and installer (`lib/sn.mjs` entry point), `sn publish` and gate logic |
 | `test/`, `evals/` | Unit tests and live smoke evals |
 | `.github/pull_request_template.md` | PR template for *this* repo only |
 
@@ -122,3 +128,13 @@ evals/smoke.sh light          # live eval in a throwaway repo: light|normal|crit
 ```
 
 Smoke evals call real models, cost money and run `omp` in YOLO mode inside a temp repo. `sn verify --smoke` runs the light and normal ones.
+
+Changes to prompt files (`skills/`, `agents/`, `watchdog/`) include before/after smoke metrics in the PR. Run the same mode against both checkouts with the same model settings and compare:
+
+```sh
+evals/smoke.sh --source <before-checkout> --metrics /tmp/before.json normal
+evals/smoke.sh --source <after-checkout> --metrics /tmp/after.json normal
+node evals/compare.mjs /tmp/before.json /tmp/after.json
+```
+
+`--metrics` records the mode, pass/fail, spawned agents and their counts, task and tool calls, wall time, and tokens and cost when the session records them (else `null`). `--source` loads the skills, agents and extension of that checkout instead of the installed ones, records its path and HEAD, and fails when the session shows that a SUPER-NEMO skill or agent came from somewhere else. Watchdog guidance and the `AGENTS.md` block still come from the install, so `watchdog/` changes need the install pointed at each checkout in turn.

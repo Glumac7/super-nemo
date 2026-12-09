@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { findVerdict, missing, policy, publishDir, publishes, register, repoRoot, subagentPublishes, score, securityNote, treeOf, writeTargets } from "../lib/gate.mjs";
+import { findVerdict, missing, modeFromSpawns, policy, publishDir, publishes, register, repoRoot, required, subagentPublishes, score, securityNote, treeOf, writeTargets } from "../lib/gate.mjs";
+import { REPO } from "./helpers.mjs";
 
 // The gate's git must not see this machine's git settings (push.default, push remotes, ...).
 process.env.GIT_CONFIG_NOSYSTEM = "1";
@@ -75,7 +76,7 @@ test("missing gates by mode, receipts and code state", () => {
 
   const normal = ["nemo-implementer", "nemo-tester"];
   const pass = (agent, tree = "t1") => ({ agent, verdict: "PASS", tree });
-  const all = [pass("nemo-architect", "t0"), pass("nemo-quality", "t0"), pass("nemo-qa", "t0"), pass("nemo-final-review")];
+  const all = [pass("nemo-quality", "t0"), pass("nemo-qa", "t0"), pass("nemo-final-review")];
   assert.deepEqual(missing(run(normal, all), low, "t1").items, []);
   assert.match(missing(run(normal, all), low, "t2").items.join(), /final-review: PASS was for an earlier code state/);
   assert.match(missing(run(normal, [...all, { agent: "nemo-qa", verdict: "FIX_REQUIRED", tree: "t1" }]), low, "t1").items.join(), /nemo-qa: last verdict FIX_REQUIRED/);
@@ -85,6 +86,16 @@ test("missing gates by mode, receipts and code state", () => {
   assert.equal(floor.mode, "CRITICAL");
   assert.match(floor.items[0], /risk floor: the diff needs CRITICAL/);
   assert.ok(floor.items.some((i) => i.startsWith("nemo-security")));
+});
+
+test("nemo-architect is no longer a reviewer: quality and QA close a NORMAL gate, an architect spawn alone stays LIGHT", () => {
+  assert.deepEqual(required("LIGHT", false), { latest: ["nemo-quality"], current: [] });
+  assert.deepEqual(required("NORMAL", false), { latest: ["nemo-quality", "nemo-qa"], current: ["nemo-final-review"] });
+  assert.deepEqual(required("NORMAL", true).latest, ["nemo-quality", "nemo-qa", "nemo-failures"]);
+  assert.deepEqual(required("CRITICAL", false).latest, ["nemo-quality", "nemo-qa", "nemo-security", "nemo-performance"]);
+  assert.equal(modeFromSpawns(new Set(["nemo-architect"])), "LIGHT");
+  assert.equal(modeFromSpawns(new Set(["nemo-tester"])), "NORMAL");
+  assert.equal(modeFromSpawns(new Set(["nemo-implementer-critical"])), "CRITICAL");
 });
 
 test("verdicts are found in structured payloads", () => {
@@ -162,7 +173,7 @@ test("end to end: the stop gate blocks once per code state, receipts close it, p
   assert.equal(omp.emit("session_stop", {}, main), undefined, "told once about this code state");
   assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: "git push -u origin work" } }, main)?.reason ?? "", /publication waits/);
 
-  for (const a of ["nemo-architect", "nemo-quality", "nemo-qa", "nemo-final-review"]) yieldVerdict(omp, sub(a), "PASS");
+  for (const a of ["nemo-quality", "nemo-qa", "nemo-final-review"]) yieldVerdict(omp, sub(a), "PASS");
   assert.equal(omp.emit("tool_call", { toolName: "bash", input: { command: "git push -u origin work" } }, main), undefined);
 
   fs.appendFileSync(path.join(dir, "a.js"), "export const d = 4;\nexport const e = 5;\n");
@@ -359,7 +370,7 @@ test("the orchestrator's ordinary git commands are not gated", (t) => {
   omp.emit("tool_call", { toolName: "write", input: { path: path.join(dir, "a.js") } }, main);
   fs.writeFileSync(path.join(dir, "a.js"), "export const a = 2;\nexport const b = 3;\n");
   assert.notEqual(omp.emit("tool_call", { toolName: "bash", input: { command: 'git commit -am "retry push"' } }, main)?.block, true);
-  assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: "cd x; git push" } }, main)?.reason ?? "", /publish with a plain/);
+  assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: "cd x; git push" } }, main)?.reason ?? "", /publish with `~\/\.super-nemo\/current\/sn publish …`/);
 });
 
 test("SUPER-NEMO's own evidence files inside .git are not gated and raise no warning", (t) => {
@@ -379,7 +390,7 @@ test("a push aimed at a git directory without a work tree is refused", (t) => {
   const main = { cwd: dir, agent: { kind: "main" } };
   fs.symlinkSync(path.join(dir, ".git"), path.join(dir, "GITDIR"));
   for (const target of [path.join(dir, "GITDIR"), path.join(dir, ".GIT")]) {
-    assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: `git -C ${target} push` } }, main)?.reason ?? "", /publish with a plain/, target);
+    assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: `git -C ${target} push` } }, main)?.reason ?? "", /publish with `~\/\.super-nemo\/current\/sn publish …`/, target);
   }
 });
 
@@ -436,7 +447,7 @@ function withOrigin(git, branch = "main") {
   git("symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${branch}`);
 }
 
-const SPECIALISTS = ["nemo-architect", "nemo-quality", "nemo-qa"];
+const SPECIALISTS = ["nemo-quality", "nemo-qa"];
 const CRITICAL_SPECIALISTS = [...SPECIALISTS, "nemo-security", "nemo-performance"];
 const SMALL = "export const a = 1;\nexport const b = 2;\n";   // a small code change: LIGHT risk floor
 const PUSH = "git push -u origin work";
@@ -477,7 +488,7 @@ test("a worktree first changed after the spawns starts with the session's spawns
   assert.match(reason, /nemo-final-review: no verdict yet/);
   assert.doesNotMatch(reason, /risk floor/);
 
-  await s.review("PASS", "nemo-architect", "nemo-qa", "nemo-final-review");
+  await s.review("PASS", "nemo-qa", "nemo-final-review");
   assert.equal(s.sh(PUSH), undefined);
 });
 
@@ -554,7 +565,7 @@ test("end to end: a specialist's HUMAN_REVIEW_REQUIRED is not a PASS and does no
   const s = worktreeSession(t);
   s.spawn("nemo-implementer");
   s.write(s.sub("nemo-implementer"), "a.js", SMALL);
-  await s.review("PASS", "nemo-architect", "nemo-quality", "nemo-final-review");
+  await s.review("PASS", "nemo-quality", "nemo-final-review");
   await s.review("HUMAN_REVIEW_REQUIRED", "nemo-qa");
   assert.match(s.stop()?.reason ?? "", /nemo-qa: last verdict HUMAN_REVIEW_REQUIRED/);
   assert.match(s.sh(PUSH)?.reason ?? "", /nemo-qa: last verdict HUMAN_REVIEW_REQUIRED/);
@@ -787,4 +798,152 @@ test("while draft-only, git push may only update a feature branch", async (t) =>
   assert.equal(s.sh("git push origin feature"), undefined);
   git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
   refused("git push origin feature");   // origin's default branch is unknown: refused
+});
+
+// ---------------------------------------------------------------- sn publish
+
+const SN = path.join(REPO, "sn");
+const UNCLEAR = /^SUPER-NEMO gate: publish with `~\/\.super-nemo\/current\/sn publish …` \(or another explicit path to this checkout's sn\) as one plain command/;
+
+function scratch(t, prefix) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+// A script named sn that is not this checkout's launcher.
+function lookAlike(t) {
+  const dir = scratch(t, "sn-fake-");
+  fs.writeFileSync(path.join(dir, "sn"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  return dir;
+}
+function withEnv(t, key, value) {
+  const old = process.env[key];
+  process.env[key] = value;
+  t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+}
+
+test("sn publish is accepted only as one plain command of this checkout's launcher", (t) => {
+  const base = fs.realpathSync(os.tmpdir());
+  const accepted = [`${SN} publish`, `${SN} publish --no-pr`, `${SN} publish --remote origin --base main --title "Fix the parser" --body-file pr.md`,
+    `${SN} publish --title 'a; b && c | d'`, `cd ${base} && ${SN} publish --no-pr`, `cd '${base}' && ${SN} publish`];
+  for (const c of accepted) {
+    assert.ok(publishes(c), `gated: ${c}`);
+    assert.equal(publishDir(c, base), base, c);
+  }
+  assert.equal(publishDir("./sn publish --no-pr", REPO), REPO, "./sn");
+  const lib = path.join(REPO, "lib");
+  assert.equal(publishDir("../sn publish --no-pr", lib), lib, "../sn");
+  assert.equal(publishDir(`cd ${lib} && ../sn publish`, "/"), lib, "a relative launcher path is resolved from the cd target");
+  const home = scratch(t, "sn-home-");
+  fs.mkdirSync(path.join(home, "bin"));
+  fs.symlinkSync(SN, path.join(home, "bin", "sn"));
+  withEnv(t, "HOME", home);
+  assert.equal(publishDir("~/bin/sn publish --no-pr", base), base, "~/ path linking to the launcher");
+
+  const refused = [`${SN} publish && git push origin main`, `${SN} publish; git push origin main`, `${SN} publish || true`, `${SN} publish | tee log`,
+    `${SN} publish &`, `${SN} publish > out`, `${SN} publish --title "$(cat x)"`, `${SN} publish --title "\`id\`"`, `${SN} publish --title \`id\``,
+    `${SN} publish --title $HOME`, `${SN} publish --body-file <(cat x)`, `${SN} publish --title "a\\"; git push origin main"`,
+    `${SN} publish\ngit push origin main`, `cd /tmp && ${SN} publish\ngit push`, `env ${SN} publish`, `sh -c '${SN} publish'`, `bash -c "${SN} publish"`,
+    `timeout 60 ${SN} publish`, `eval ${SN} publish`, `X=1 ${SN} publish`, `node ${path.join(REPO, "lib", "sn.mjs")} publish --no-pr`,
+    `cd repo && ${SN} publish`, `cd /tmp; ${SN} publish`, `{ ${SN} publish; }`];
+  for (const c of refused) {
+    assert.ok(publishes(c), `still gated: ${c}`);
+    assert.equal(publishDir(c, base), null, c);
+  }
+});
+
+test("an sn that does not resolve to this checkout's launcher is refused", (t) => {
+  const base = fs.realpathSync(os.tmpdir());
+  const fake = lookAlike(t);
+  const copy = scratch(t, "sn-copy-");
+  fs.copyFileSync(SN, path.join(copy, "sn"));
+  fs.chmodSync(path.join(copy, "sn"), 0o755);
+  for (const c of [`${fake}/sn publish --no-pr`, `${copy}/sn publish --no-pr`, `cd ${fake} && ./sn publish`]) assert.equal(publishDir(c, base), null, c);
+  assert.equal(publishDir("./sn publish", fake), null, "a relative sn in another directory");
+  const home = scratch(t, "sn-home-");
+  fs.mkdirSync(path.join(home, "bin"));
+  fs.copyFileSync(path.join(fake, "sn"), path.join(home, "bin", "sn"));
+  fs.chmodSync(path.join(home, "bin", "sn"), 0o755);
+  withEnv(t, "HOME", home);
+  assert.equal(publishDir("~/bin/sn publish", base), null, "~/ path to a look-alike");
+
+  // Symlinks resolve before `..`: <d>/bridge/../sn is <elsewhere>/sn, not <d>/sn.
+  const d = scratch(t, "sn-bridge-");
+  const elsewhere = lookAlike(t);
+  fs.mkdirSync(path.join(elsewhere, "inner"));
+  fs.symlinkSync(SN, path.join(d, "sn"));
+  fs.symlinkSync(path.join(elsewhere, "inner"), path.join(d, "bridge"));
+  assert.equal(publishDir(`${d}/sn publish`, base), base, "control: the launcher link itself is accepted");
+  for (const c of [`${d}/bridge/../sn publish`, "./bridge/../sn publish", `cd ${d} && ./bridge/../sn publish`]) {
+    assert.equal(publishDir(c, d), null, c);
+  }
+});
+
+test("a bare sn publish is refused even when PATH resolves sn to this checkout's launcher", (t) => {
+  const base = fs.realpathSync(os.tmpdir());
+  const linked = scratch(t, "sn-bin-");
+  fs.symlinkSync(SN, path.join(linked, "sn"));
+  withEnv(t, "PATH", `${linked}${path.delimiter}${process.env.PATH}`);
+  for (const c of ["sn publish --no-pr", `cd ${base} && sn publish --title x --body-file pr.md`, "lib/../sn publish"]) {
+    assert.ok(publishes(c), `gated: ${c}`);
+    assert.equal(publishDir(c, REPO), null, c);
+  }
+});
+
+test("quoted or split forms of sn publish are publish commands: refused to subagents, blocked for the orchestrator", (t) => {
+  const { dir } = repo(t);
+  const omp = fakeOmp();
+  register(omp.pi, { runs: new Map(), impeccable: null });
+  const main = { cwd: dir, agent: { kind: "main" } };
+  const mjs = path.join(REPO, "lib", "sn.mjs");
+  for (const c of ['sn "publish"', "sn 'publish'", 'sn publ""ish', "sn pub''lish", `${SN} "publish" --no-pr`, `"${SN}" publish`, `node lib/sn.mjs "publish"`,
+    `node ${mjs} 'publish' --no-pr`, 'sn \\publish', "s\\n publish", '"sn" publish']) {
+    assert.ok(publishes(c), `orchestrator gate: ${c}`);
+    assert.ok(subagentPublishes(c), `subagent gate: ${c}`);
+    assert.match(policy("nemo-implementer", "bash", { command: c })?.reason ?? "", /only the primary orchestrator may publish/, c);
+    const out = omp.emit("tool_call", { toolName: "bash", input: { command: c } }, main);
+    assert.equal(out?.block, true, c);
+    assert.match(out.reason, new RegExp(`${UNCLEAR.source}|publication waits`), c);
+  }
+});
+
+test("subagents may never run sn publish, in any shape", () => {
+  for (const agent of ["nemo-implementer", "nemo-implementer-critical", "nemo-tester", "nemo-quality", "nemo-qa"]) {
+    for (const c of [`${SN} publish --no-pr`, "sn publish", `cd /tmp && ${SN} publish`, `node ${path.join(REPO, "lib", "sn.mjs")} publish`, "x=$(sn publish)", "echo ok && ~/sn publish"]) {
+      assert.ok(subagentPublishes(c), c);
+      assert.match(policy(agent, "bash", { command: c })?.reason ?? "", /only the primary orchestrator may publish/, `${agent}: ${c}`);
+    }
+  }
+});
+
+test("sn publish waits for the review gates like git push and stays refused to subagents", async (t) => {
+  const s = worktreeSession(t);
+  s.spawn("nemo-implementer");
+  s.write(s.sub("nemo-implementer"), "a.js", SMALL);
+  const publish = `${SN} publish --title x --body-file pr.md`;
+  assert.match(s.sh(publish)?.reason ?? "", /publication waits[\s\S]*nemo-quality: no verdict yet/);
+  assert.match(s.sh(`cd ${s.wt.dir} && ${SN} publish --no-pr`, s.session)?.reason ?? "", /publication waits/);
+  await s.review("PASS", ...SPECIALISTS);
+  assert.match(s.sh(publish)?.reason ?? "", /nemo-final-review: no verdict yet/, "the final review still gates sn publish");
+  await s.review("PASS", "nemo-final-review");
+  const sub = s.omp.emit("tool_call", { toolName: "bash", input: { command: publish, cwd: s.wt.dir } }, s.sub("nemo-implementer", s.wt.dir));
+  assert.match(sub?.reason ?? "", /only the primary orchestrator may publish/);
+  assert.match(s.sh(`${lookAlike(t)}/sn publish --no-pr`)?.reason ?? "", UNCLEAR, "a look-alike sn is not accepted even after review");
+  assert.equal(s.sh(publish), undefined);
+});
+
+test("after a final HUMAN_REVIEW_REQUIRED sn publish is allowed; draft-only still holds for gh, look-alikes and chains", async (t) => {
+  const s = await humanReview(t);
+  for (const c of [`${SN} publish --title x --body-file pr.md`, `${SN} publish --no-pr`, `cd ${s.wt.dir} && ${SN} publish --base main --title "Fix it" --body-file pr.md`]) {
+    assert.equal(s.sh(c), undefined, c);
+  }
+  for (const c of ["gh pr create --title x", "gh pr ready", "gh pr merge --squash 12"]) assert.match(s.sh(c)?.reason ?? "", DRAFT_ONLY, c);
+  assert.match(s.sh("git push origin HEAD:main")?.reason ?? "", PUSH_REFUSED);
+  for (const c of [`${lookAlike(t)}/sn publish --no-pr`, `${SN} publish --no-pr && gh pr ready`, `${SN} publish --no-pr; git push origin HEAD:main`,
+    `node ${path.join(REPO, "lib", "sn.mjs")} publish --no-pr`]) {
+    const out = s.sh(c);
+    assert.equal(out?.block, true, c);
+    assert.match(out.reason, UNCLEAR, c);
+  }
+  assert.equal(s.sh("gh pr create --draft --title x"), undefined, "existing draft shapes keep working");
 });

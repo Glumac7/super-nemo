@@ -47,13 +47,14 @@ test("pressing Enter accepts the suggested setup and explicitly defaults eval co
   assert.equal(p.remaining(), 0);
   assert.deepEqual(p.asked, [NAME_QUESTION, "Use this setup? [Y/n/c=change] ", "Run eval code without asking for confirmation? (eval can access your files and processes) [Y/n] "]);
   assert.deepEqual(choices, {
-    name: "nemo", impl: "alpha/big:high", fast: null, advisor: "alpha/big:medium", advisorCritical: "alpha/big:high", review: "beta/sol:high", approval: "yolo", evalApproval: "allow",
+    name: "nemo", impl: "alpha/big:high", fast: null, advisor: "alpha/big:medium", advisorCritical: "alpha/big:high", review: "beta/sol:high", finalReview: null, approval: "yolo", evalApproval: "allow",
   });
   const shown = p.said.join("\n");
   assert.match(shown, /Suggested setup/);
   assert.match(shown, /Main model +big - high/);
   assert.match(shown, /Cheap model +same as main/);
   assert.match(shown, /Advisor +big - medium +watches the coder \(critical work: high\)/);
+  assert.match(shown, /Final reviewer +same as reviewers/);
   assert.match(shown, /Auto-approve +on +runs every command without asking/);
   assert.doesNotMatch(shown, /modelRoles|@default|nemo-review/);
 });
@@ -64,10 +65,10 @@ test("answering n at the setup question returns no choices", async () => {
 });
 
 test("change flow: other model and thinking, cheap = same as main, advisor off skips the critical question", async () => {
-  const p = scripted(["", "c", "4", "2", "1", "1", "1", "", "y", "", ""]);
+  const p = scripted(["", "c", "4", "2", "1", "1", "1", "", "", "y", "", ""]);
   const choices = await askChoices(p, models, fresh());
   assert.equal(p.remaining(), 0);
-  assert.deepEqual(choices, { name: "nemo", impl: "beta/sol:medium", fast: null, advisor: null, advisorCritical: null, review: "alpha/big:high", approval: "yolo", evalApproval: "allow" });
+  assert.deepEqual(choices, { name: "nemo", impl: "beta/sol:medium", fast: null, advisor: null, advisorCritical: null, review: "alpha/big:high", finalReview: null, approval: "yolo", evalApproval: "allow" });
   assert.ok(!p.said.some((l) => l.startsWith("Advisor for critical work")));
   assert.equal(p.asked.at(-2), "Use this setup? [Y/n/c] ");
   assert.ok(p.said.some((l) => /Your setup/.test(l)));
@@ -81,21 +82,22 @@ test("change flow: other model and thinking, cheap = same as main, advisor off s
 });
 
 test("change flow lists every model across providers once, marks the suggestion and preselects it", async () => {
-  const p = scripted(["", "c", "", "", "3", "", "5", "", "", "", "", "", "", "", ""]);
+  const p = scripted(["", "c", "", "", "3", "", "5", "", "", "", "", "", "", "", "", ""]);
   const choices = await askChoices(p, models, fresh());
   assert.equal(p.remaining(), 0);
   assert.deepEqual(choices, {
-    name: "nemo", impl: "alpha/big:high", fast: "alpha/small:low", advisor: "beta/sol:medium", advisorCritical: "beta/sol:high", review: "beta/sol:high", approval: "yolo", evalApproval: "allow",
+    name: "nemo", impl: "alpha/big:high", fast: "alpha/small:low", advisor: "beta/sol:medium", advisorCritical: "beta/sol:high", review: "beta/sol:high", finalReview: null, approval: "yolo", evalApproval: "allow",
   });
   assert.deepEqual(menu(p.said, "Main model"), ["  1) big - alpha  (suggested)", "  2) small - alpha", "  3) plain - alpha", "  4) sol - beta"]);
   assert.deepEqual(menu(p.said, "Cheap model"), ["  1) same as main  (suggested)", "  2) big - alpha", "  3) small - alpha  (cheapest)", "  4) plain - alpha", "  5) sol - beta"]);
   assert.deepEqual(menu(p.said, "Thinking for small"), ["  1) minimal", "  2) low  (suggested)", "  3) medium", "  4) high"]);
   assert.deepEqual(menu(p.said, "Advisor for critical work").at(3), "  4) sol - beta  (suggested)");
+  assert.deepEqual(menu(p.said, "Final reviewer"), ["  1) same as reviewers  (suggested)", "  2) big - alpha", "  3) small - alpha", "  4) plain - alpha", "  5) sol - beta"]);
   assert.ok(p.asked.includes("Auto-approve every command? (yes = runs commands that change things without asking) [Y/n] "));
 });
 
 test("a model without thinking levels gets no suffix and no thinking question; bad input re-asks with a hint", async () => {
-  const p = scripted(["", "maybe", "c", "9", "x", "3", "", "", "", "", "", "", "", "", "", ""]);
+  const p = scripted(["", "maybe", "c", "9", "x", "3", "", "", "", "", "", "", "", "", "", "", ""]);
   const choices = await askChoices(p, models, fresh());
   assert.equal(p.remaining(), 0);
   assert.equal(choices.impl, "alpha/plain");
@@ -109,7 +111,7 @@ test("a re-install shows the current setup and marks current values", async () =
   const d = computeDefaults(models, doc, { choices: { approval: "always-ask" } }, {});
   assert.equal(d.impl, "alpha/big:medium");
   assert.equal(d.review, "alpha/small:high");
-  const p = scripted(["", "c", "", "", "", "", "", "", "", "", "", "", "", ""]);
+  const p = scripted(["", "c", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
   const choices = await askChoices(p, models, d);
   assert.equal(p.remaining(), 0);
   assert.match(p.said[0], /Current setup/);
@@ -117,7 +119,7 @@ test("a re-install shows the current setup and marks current values", async () =
   assert.match(p.said[0], /Auto-approve +off +asks before every command/);
   assert.deepEqual(menu(p.said, "Thinking for big").at(1), "  2) medium  (current)");
   assert.deepEqual(choices, {
-    name: "nemo", impl: "alpha/big:medium", fast: null, advisor: "alpha/big:medium", advisorCritical: "alpha/big:high", review: "alpha/small:high", approval: "always-ask", evalApproval: "prompt",
+    name: "nemo", impl: "alpha/big:medium", fast: null, advisor: "alpha/big:medium", advisorCritical: "alpha/big:high", review: "alpha/small:high", finalReview: null, approval: "always-ask", evalApproval: "prompt",
   });
 });
 
@@ -136,7 +138,7 @@ test("local providers never win cloud suggestions, but explicit and recorded loc
   const p = scripted(["", "", ""]);
   assert.deepEqual(await askChoices(p, inventory, defaults), {
     name: "nemo", impl: defaults.impl, fast: null, advisor: defaults.advisor, advisorCritical: defaults.advisorCritical,
-    review: defaults.review, approval: "yolo", evalApproval: "allow",
+    review: defaults.review, finalReview: null, approval: "yolo", evalApproval: "allow",
   });
   assert.deepEqual(p.asked, [NAME_QUESTION, "Use this setup? [Y/n/c=change] ", "Run eval code without asking for confirmation? (eval can access your files and processes) [Y/n] "]);
 
@@ -163,7 +165,7 @@ test("changing to local models interactively leaves fast and critical suggestion
     { ...models[1], provider: "lm-studio", selector: "lm-studio/cheap", costOutput: 0 },
   ];
   const inventory = [...local, ...models];
-  const p = scripted(["", "c", "1", "", "", "", "3", "", "", "", "", "", "", "", ""]);
+  const p = scripted(["", "c", "1", "", "", "", "3", "", "", "", "", "", "", "", "", ""]);
   const choices = await askChoices(p, inventory, computeDefaults(inventory, YAML.parseDocument(""), null, {}));
   assert.equal(p.remaining(), 0);
   assert.deepEqual([choices.impl, choices.fast, choices.advisor, choices.advisorCritical, choices.review, choices.approval],
@@ -174,20 +176,20 @@ test("changing to local models interactively leaves fast and critical suggestion
 
   const doc = YAML.parseDocument("modelRoles:\n  nemo-fast: lm-studio/cheap:low\n");
   const current = computeDefaults(inventory, doc, { choices: { approval: "write" } }, {});
-  const keep = scripted(["", "c", "1", "", "", "", "", "", "", "", "", "", "", "", ""]);
+  const keep = scripted(["", "c", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
   const changed = await askChoices(keep, inventory, current);
   assert.equal(keep.remaining(), 0);
   assert.equal(changed.fast, "lm-studio/cheap:low");
   assert.ok(menu(keep.said, "Cheap model").includes("  3) cheap - lm-studio  (current)"));
 
   const sameAsMain = computeDefaults(inventory, YAML.parseDocument(""), { choices: { fast: null, approval: "write" } }, {});
-  const recorded = scripted(["", "c", "1", ...Array(11).fill("")]);
+  const recorded = scripted(["", "c", "1", ...Array(12).fill("")]);
   const retained = await askChoices(recorded, inventory, sameAsMain);
   assert.equal(recorded.remaining(), 0);
   assert.equal(retained.fast, null);
   assert.ok(menu(recorded.said, "Cheap model").includes("  1) same as main  (current)"));
 
-  const twoChanges = scripted(["", "c", ...Array(10).fill(""), "c", "1", ...Array(12).fill("")]);
+  const twoChanges = scripted(["", "c", ...Array(11).fill(""), "c", "1", ...Array(13).fill("")]);
   const secondPass = await askChoices(twoChanges, inventory, computeDefaults(inventory, YAML.parseDocument(""), null, {}));
   assert.equal(twoChanges.remaining(), 0);
   assert.equal(secondPass.impl, "ollama/giant:high");
@@ -247,10 +249,46 @@ test("a model with missing or null output cost is never taken as the cheapest fa
   process.env.SN_MODELS_JSON = file;
   t.after(() => delete process.env.SN_MODELS_JSON);
   const loaded = await loadModels({});
-  const p = scripted(["", "c", "", "", "", "", "", "", "", "", "", "", "", ""]);
+  const p = scripted(["", "c", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
   await askChoices(p, loaded, computeDefaults(loaded, YAML.parseDocument(""), null, {}));
   assert.equal(p.remaining(), 0);
   assert.deepEqual(menu(p.said, "Cheap model").filter((l) => l.includes("(cheapest)")), ["  3) small - alpha  (cheapest)"]);
+});
+
+test("the final reviewer question picks another model, keeps a recorded one and can go back to the reviewers' model", async () => {
+  const pick = scripted(["", "c", ...Array(9).fill(""), "5", "", "", "", ""]);
+  const chosen = await askChoices(pick, models, fresh());
+  assert.equal(pick.remaining(), 0);
+  assert.equal(chosen.finalReview, "beta/sol:high");
+  assert.equal(chosen.review, "beta/sol:high");
+  assert.match(pick.said.at(-1), /Final reviewer +sol - high +last independent check/);
+  const keys = desiredKeys(chosen);
+  assert.equal(keys["modelRoles.nemo-final-review"], "beta/sol:high");
+  assert.equal(keys["task.agentModelOverrides.nemo-final-review"], "@nemo-final-review");
+
+  const doc = YAML.parseDocument("modelRoles:\n  nemo-final-review: alpha/big:medium\n");
+  const recorded = computeDefaults(models, doc, { choices: { approval: "write" } }, {});
+  assert.equal(recorded.finalReview, "alpha/big:medium");
+  const keep = scripted(["", "c", ...Array(14).fill("")]);
+  assert.equal((await askChoices(keep, models, recorded)).finalReview, "alpha/big:medium");
+  assert.equal(keep.remaining(), 0);
+  assert.ok(menu(keep.said, "Final reviewer").includes("  2) big - alpha  (current)"));
+
+  const back = scripted(["", "c", ...Array(9).fill(""), "1", "", "", ""]);
+  const same = await askChoices(back, models, recorded);
+  assert.equal(back.remaining(), 0);
+  assert.equal(same.finalReview, null);
+  assert.equal(desiredKeys(same)["modelRoles.nemo-final-review"], undefined);
+  assert.equal(desiredKeys(same)["task.agentModelOverrides.nemo-final-review"], undefined);
+});
+
+test("--final-review takes a selector with high thinking by default, none drops a recorded one, a bad one is a usage error", () => {
+  const doc = YAML.parseDocument("modelRoles:\n  nemo-final-review: alpha/big:medium\n");
+  assert.equal(computeDefaults(models, YAML.parseDocument(""), null, {}).finalReview, null);
+  assert.equal(computeDefaults(models, YAML.parseDocument(""), null, { "final-review": "beta/sol" }).finalReview, "beta/sol:high");
+  assert.equal(computeDefaults(models, YAML.parseDocument(""), null, { "final-review": "alpha/big:low" }).finalReview, "alpha/big:low");
+  assert.equal(computeDefaults(models, doc, null, { "final-review": "none" }).finalReview, null);
+  assert.throws(() => computeDefaults(models, doc, null, { "final-review": "absent/model" }), (err) => err.exitCode === 2);
 });
 
 test("the name question keeps the default on Enter, takes a typed name and re-asks on a bad one", async () => {

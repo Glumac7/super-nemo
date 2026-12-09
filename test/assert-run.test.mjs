@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import YAML from "yaml";
 import { MODELS, REPO } from "./helpers.mjs";
 
 function smokeRepo(t, { change = true, passing = true } = {}) {
@@ -72,7 +73,7 @@ test("light fails when an implementer was spawned", (t) => {
 
 for (const mode of ["normal", "critical", "auto", "implicit"]) {
   const implementer = mode === "critical" ? "nemo-implementer-critical" : "nemo-implementer";
-  const reviewers = ["nemo-architect", "nemo-quality", "nemo-qa", "reviewer"];
+  const reviewers = ["nemo-quality", "nemo-qa", "reviewer"];
   if (mode === "critical") reviewers.push("nemo-security", "nemo-performance");
 
   test(`${mode} passes with a tester and the complete workflow`, (t) => {
@@ -152,7 +153,7 @@ test("normal still requires the native reviewer when the tester is present", (t)
   const res = run("normal", smokeRepo(t), [
     taskCall("nemo-implementer"),
     taskCall("nemo-tester"),
-    taskCall("nemo-architect", "nemo-quality", "nemo-qa"),
+    taskCall("nemo-quality", "nemo-qa"),
     taskCall("nemo-final-review"),
   ]);
   assert.equal(res.code, 1, res.out);
@@ -164,7 +165,7 @@ test("critical requires performance review in the main session", (t) => {
   const calls = [
     taskCall("nemo-implementer-critical"),
     taskCall("nemo-tester"),
-    taskCall("nemo-architect", "nemo-security", "nemo-quality", "nemo-qa", "reviewer"),
+    taskCall("nemo-security", "nemo-quality", "nemo-qa", "reviewer"),
     taskCall("nemo-final-review"),
   ];
   const missing = run("critical", r, calls);
@@ -187,12 +188,12 @@ test("critical requires performance review in the main session", (t) => {
 });
 
 function criticalBatch() {
-  return taskCall("nemo-architect", "nemo-security", "nemo-quality", "nemo-qa", "nemo-performance", "reviewer");
+  return taskCall("nemo-security", "nemo-quality", "nemo-qa", "nemo-performance", "reviewer");
 }
 
 test("critical rejects performance dispatched separately or after final review", (t) => {
   const r = smokeRepo(t);
-  const review = taskCall("nemo-architect", "nemo-security", "nemo-quality", "nemo-qa", "reviewer");
+  const review = taskCall("nemo-security", "nemo-quality", "nemo-qa", "reviewer");
   const performance = taskCall("nemo-performance");
   const impl = taskCall("nemo-implementer-critical");
   const tester = taskCall("nemo-tester");
@@ -208,7 +209,7 @@ test("critical rejects performance dispatched separately or after final review",
     assert.match(res.out, /full critical review batch before nemo-final-review/);
   }
   const preplan = run("critical", r, [
-    taskCall("nemo-architect"), impl, tester, criticalBatch(), final,
+    taskCall("nemo-quality"), impl, tester, criticalBatch(), final,
   ]);
   assert.equal(preplan.code, 0, preplan.out);
 });
@@ -311,7 +312,7 @@ test("a session for another directory is not taken as the main session", (t) => 
   assert.match(res.stdout, /expected exactly one main session/);
 });
 
-function smokeScript(t, records, { configStatus = 0, mode = "critical", capture = false } = {}) {
+function smokeScript(t, records, { configStatus = 0, mode = "critical", capture = false, flags = [], env = {} } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sn-smoke-tools-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const log = path.join(root, "calls.jsonl");
@@ -338,29 +339,44 @@ const agent = (name) => ({ agent: name });
 const entries = process.env.SMOKE_MODE === "critical" ? [
   call([agent("nemo-implementer-critical")]),
   call([agent("nemo-tester")]),
-  call(["nemo-architect", "nemo-security", "nemo-quality", "nemo-qa", "reviewer", "nemo-performance"].map(agent)),
+  call(["nemo-security", "nemo-quality", "nemo-qa", "reviewer", "nemo-performance"].map(agent)),
   call([agent("nemo-final-review")]),
 ] : [call([agent("nemo-quality")])];
+const link = (p) => { try { return fs.readlinkSync(p); } catch { return null; } };
+fs.appendFileSync(process.env.SMOKE_CALLS, JSON.stringify(["planted", link(".omp/skills/super-nemo"), link(".omp/agents/nemo-quality.md")]) + "\\n");
+const loaded = process.env.SMOKE_SKILL ? [{ type: "custom_message", customType: "skill-prompt",
+  details: { name: "super-nemo", path: path.join(process.cwd(), process.env.SMOKE_SKILL) } }] : [];
 fs.writeFileSync(path.join(sessions, "main.jsonl"), [
-  { type: "session", cwd: process.cwd() }, ...entries,
+  { type: "session", cwd: process.cwd() }, ...loaded, ...entries,
 ].map((entry) => JSON.stringify(entry)).join("\\n"));
+if (process.env.SMOKE_SUBAGENT) {
+  const sub = JSON.parse(process.env.SMOKE_SUBAGENT).map((e) => e.customType === "skill-prompt"
+    ? { ...e, details: { ...e.details, path: path.join(process.cwd(), e.details.path) } } : e);
+  fs.mkdirSync(path.join(sessions, "main"), { recursive: true });
+  fs.writeFileSync(path.join(sessions, "main", "Q.jsonl"), [
+    { type: "session", cwd: process.cwd(), parentSession: "main.jsonl" }, ...sub,
+  ].map((entry) => JSON.stringify(entry)).join("\\n"));
+}
+process.exitCode = Number(process.env.SMOKE_OMP_EXIT ?? 0);
 fs.appendFileSync("math.js", "export const sub = (a, b) => a - b;\\n");
 `, { mode: 0o755 });
   const evidencePath = path.join(root, "performance.json");
   const args = capture
     ? [path.join(REPO, "evals", "assert-run.mjs"), "--capture-performance", evidencePath]
-    : [path.join(REPO, "evals", "smoke.sh"), mode];
+    : [path.join(REPO, "evals", "smoke.sh"), ...flags, mode];
   const res = spawnSync(capture ? process.execPath : "bash", args, {
     encoding: "utf8", cwd: root,
     env: {
       ...cleanEnv, PATH: `${root}${path.delimiter}${cleanEnv.PATH}`,
       SMOKE_CALLS: log, SMOKE_RECORDS: JSON.stringify(records), SMOKE_CATALOG: fs.readFileSync(MODELS, "utf8"),
-      SMOKE_CONFIG_STATUS: String(configStatus), SMOKE_MODE: mode,
+      SMOKE_CONFIG_STATUS: String(configStatus), SMOKE_MODE: mode, ...env,
     },
   });
   return {
     code: res.status, out: res.stdout + res.stderr,
-    calls: fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
+    calls: fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((c) => c[0] !== "planted") : [],
+    planted: fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((c) => c[0] === "planted")?.slice(1) : undefined,
+    root,
     evidence: fs.existsSync(evidencePath) ? JSON.parse(fs.readFileSync(evidencePath, "utf8")) : undefined,
     cwd: fs.realpathSync(root),
   };
@@ -435,4 +451,277 @@ test("noncritical smoke does not query performance configuration", (t) => {
   assert.equal(res.code, 0, res.out);
   assert.equal(res.calls.length, 1);
   assert.equal(res.calls[0][0], "-p");
+});
+
+// ---------------------------------------------------------------- metrics and --source provenance
+
+const assertRunArgs = (args) => {
+  const res = spawnSync("node", [path.join(REPO, "evals", "assert-run.mjs"), ...args], { encoding: "utf8", env: cleanEnv });
+  return { code: res.status, out: res.stdout + res.stderr };
+};
+const usage = (input, output, cost) => ({ input, output, cacheRead: 1, cacheWrite: 2, totalTokens: input + output + 3, ...(cost === undefined ? {} : { cost: { total: cost } }) });
+const assistant = (parts, u) => ({ type: "message", message: { role: "assistant", content: parts, ...(u ? { usage: u } : {}) } });
+const toolCall = (name, args = {}, id = name) => ({ type: "toolCall", id, name, arguments: args });
+
+test("--metrics records mode, agents, task and tool calls, wall time and the usage every session recorded", (t) => {
+  const r = smokeRepo(t);
+  writeSession(path.join(r.sessions, "main.jsonl"), { cwd: r.dir }, [
+    assistant([toolCall("read"), toolCall("bash")], usage(100, 10, 0.5)),
+    taskCall("nemo-quality"),
+  ]);
+  writeSession(path.join(r.sessions, "main", "Q.jsonl"), { cwd: r.dir, parentSession: "main.jsonl" }, [
+    assistant([toolCall("grep"), toolCall("read"), toolCall("yield")], usage(50, 5, 0.25)),
+  ]);
+  const file = path.join(r.sessions, "metrics.json");
+  const res = assertRunArgs(["--metrics", file, "--wall-seconds", "42", "--omp-exit", "0", "light", r.sessions, r.dir]);
+  assert.equal(res.code, 0, res.out);
+  const m = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(m.mode, "light");
+  assert.equal(m.passed, true);
+  assert.deepEqual(m.failures, []);
+  assert.deepEqual(m.agents, { "nemo-quality": 1 });
+  assert.equal(m.spawned, 1);
+  assert.equal(m.taskCalls, 1);
+  assert.deepEqual(m.toolCalls, { main: 3, total: 6 });
+  assert.equal(m.wallSeconds, 42);
+  assert.equal(m.ompExit, 0);
+  assert.deepEqual(m.tokens, { input: 150, output: 15, cacheRead: 2, cacheWrite: 4, total: 171 });
+  assert.equal(m.cost, 0.75);
+  assert.equal(m.source, null);
+});
+
+test("--metrics records null usage when the sessions recorded none, and a failed run with its reasons", (t) => {
+  const r = smokeRepo(t);
+  writeSession(path.join(r.sessions, "main.jsonl"), { cwd: r.dir }, [taskCall("nemo-implementer"), taskCall("nemo-quality")]);
+  const file = path.join(r.sessions, "metrics.json");
+  const res = assertRunArgs(["--metrics", file, "--omp-exit", "3", "light", r.sessions, r.dir]);
+  assert.equal(res.code, 1, res.out);
+  const m = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(m.passed, false);
+  assert.ok(m.failures.some((f) => /expected agents exactly \[nemo-quality\]/.test(f)), m.failures.join("\n"));
+  assert.ok(m.failures.includes("omp exited with 3"));
+  assert.equal(m.tokens, null);
+  assert.equal(m.cost, null);
+  assert.equal(m.wallSeconds, null);
+  assert.deepEqual(m.agents, { "nemo-implementer": 1, "nemo-quality": 1 });
+});
+
+test("assert-run rejects bad options and arguments with exit 2", (t) => {
+  const r = smokeRepo(t);
+  writeSession(path.join(r.sessions, "main.jsonl"), { cwd: r.dir }, [taskCall("nemo-quality")]);
+  for (const args of [["--wall-seconds", "abc", "light", r.sessions, r.dir], ["--omp-exit", "-1", "light", r.sessions, r.dir],
+    ["--source", path.join(r.dir, "missing"), "light", r.sessions, r.dir], ["--bogus", "light", r.sessions, r.dir],
+    ["light", r.sessions, r.dir, "x", "y"], ["light", r.sessions], ["--metrics"]]) {
+    assert.equal(assertRunArgs(args).code, 2, args.join(" "));
+  }
+});
+
+// A SUPER-NEMO checkout with the files the provenance check compares against.
+function checkout(t) {
+  const src = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-source-")));
+  t.after(() => fs.rmSync(src, { recursive: true, force: true }));
+  for (const [file, text] of [
+    ["skills/super-nemo/SKILL.md", "---\nname: super-nemo\n---\nrouter\n"],
+    ["skills/super-nemo/review.md", "review rules\n"],
+    ["skills/nemo-quality-review/SKILL.md", "---\nname: nemo-quality-review\n---\nquality\n"],
+    ["agents/nemo-quality.md", [
+      "---", "name: nemo-quality", "tools: read, grep, bash", "spawns: explore", "model: \"@nemo-review\"", "autoloadSkills: [nemo-quality-review]",
+      "output:", "  properties:", "    verdict:", "      enum: [PASS, FIX_REQUIRED]", "  optionalProperties:", "    notes:", "      type: string",
+      "---", "You are the quality reviewer.", "Check   the diff.", "",
+    ].join("\n")],
+  ]) {
+    fs.mkdirSync(path.dirname(path.join(src, file)), { recursive: true });
+    fs.writeFileSync(path.join(src, file), text);
+  }
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: src, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-qm", "checkout");
+  return { src, head: git("rev-parse", "HEAD") };
+}
+
+const SCHEMA = { properties: { verdict: { enum: ["PASS", "FIX_REQUIRED"] } }, optionalProperties: { notes: { type: "string" } } };
+
+// Session evidence: the router autoloaded from routerPath, review.md read through skill:// resolving to readPath,
+// and (unless init is false) a recorded subagent session with the given definition and autoloaded skills.
+function provenance(r, { routerPath, readPath, agent = "nemo-quality", agentBody, extraSkills = [], init = true,
+  tools = ["read", "grep", "bash", "yield"], outputSchema = SCHEMA, spawns = "explore", autoload = [] }) {
+  const main = [
+    ...(routerPath ? [{ type: "custom_message", customType: "skill-prompt", details: { name: "super-nemo", path: routerPath } }] : []),
+    ...extraSkills.map(([name, p]) => ({ type: "custom_message", customType: "skill-prompt", details: { name, path: p } })),
+    assistant([toolCall("read", { path: "skill://super-nemo/review.md" }, "R1")]),
+    { type: "message", message: { role: "toolResult", toolCallId: "R1", details: { resolvedPath: readPath } } },
+    taskCall("nemo-quality"),
+  ];
+  writeSession(path.join(r.sessions, "main.jsonl"), { cwd: r.dir }, main);
+  if (!init) return;
+  writeSession(path.join(r.sessions, "main", "Q.jsonl"), { cwd: r.dir, parentSession: "main.jsonl" }, [
+    { type: "session_init", agent, systemPrompt: [{ type: "text", text: `Base rules.\n\n${agentBody}\n\nContext.` }],
+      ...(tools ? { tools } : {}), outputSchema, spawns },
+    ...autoload.map(([name, p]) => ({ type: "custom_message", customType: "skill-prompt", details: { name, path: p } })),
+  ]);
+}
+
+test("--source passes when the session shows SUPER-NEMO's skills and agents came from that checkout, and records its identity", (t) => {
+  const r = smokeRepo(t);
+  const { src, head } = checkout(t);
+  const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-other-")));
+  t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
+  provenance(r, {
+    routerPath: path.join(src, "skills", "super-nemo", "SKILL.md"),
+    readPath: path.join(src, "skills", "super-nemo", "review.md"),
+    agentBody: "You are the quality reviewer. Check the diff.",
+    extraSkills: [["impeccable", path.join(elsewhere, "impeccable", "SKILL.md")]],   // not ours, not shipped: anywhere is fine
+    outputSchema: { optionalProperties: { notes: { type: "string" } }, properties: { verdict: { enum: ["PASS", "FIX_REQUIRED"] } } },   // key order is irrelevant
+    autoload: [["nemo-quality-review", path.join(src, "skills", "nemo-quality-review", "SKILL.md")]],
+  });
+  const file = path.join(r.sessions, "metrics.json");
+  const res = assertRunArgs(["--source", src, "--metrics", file, "light", r.sessions, r.dir]);
+  assert.equal(res.code, 0, res.out);
+  const m = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(m.source, { path: src, head, dirty: false });
+  assert.ok(m.loaded.skills.includes(path.join(src, "skills", "super-nemo", "SKILL.md")));
+  assert.deepEqual(m.loaded.agents, ["nemo-quality"]);
+});
+
+test("--source fails when a skill or agent came from another install, or nothing shows the router loaded", (t) => {
+  const { src } = checkout(t);
+  const other = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-installed-")));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  const good = {
+    routerPath: path.join(src, "skills", "super-nemo", "SKILL.md"),
+    readPath: path.join(src, "skills", "super-nemo", "review.md"),
+    agentBody: "You are the quality reviewer. Check the diff.",
+    autoload: [["nemo-quality-review", path.join(src, "skills", "nemo-quality-review", "SKILL.md")]],
+  };
+  const differs = (why) => new RegExp(`agent nemo-quality ran with a definition that differs from .*nemo-quality\\.md: ${why}`);
+  for (const [change, why] of [
+    [{ routerPath: path.join(other, "skills", "super-nemo", "SKILL.md") }, /skill super-nemo loaded from .*sn-installed-.*, not from /],
+    [{ readPath: path.join(other, "skills", "super-nemo", "review.md") }, /skill super-nemo loaded from .*review\.md, not from /],
+    [{ extraSkills: [["nemo-quality-review", path.join(other, "skills", "nemo-quality-review", "SKILL.md")]] }, /skill nemo-quality-review loaded from /],
+    [{ extraSkills: [["nemo-architecture-review", path.join(other, "skills", "nemo-architecture-review", "SKILL.md")]] }, /skill nemo-architecture-review loaded from /],
+    [{ agentBody: "You are an older quality reviewer." }, differs("its prompt body differs")],
+    [{ outputSchema: { properties: { verdict: { enum: ["PASS", "FIX_REQUIRED", "HUMAN_REVIEW_REQUIRED"] } } } }, differs("its output schema differs")],
+    [{ outputSchema: null }, differs("its output schema differs")],
+    [{ tools: ["read", "grep", "bash", "edit", "yield"] }, differs("its tools differ \\(edit\\)")],
+    [{ tools: ["read", "grep", "yield"] }, differs("its tools differ \\(bash\\)")],
+    [{ tools: null }, differs("no tool list was recorded")],
+    [{ spawns: "*" }, differs("its spawns differ")],
+    [{ spawns: "" }, differs("its spawns differ")],
+    [{ autoload: [] }, differs("it did not autoload nemo-quality-review")],
+    [{ init: false }, /no recorded session shows that dispatched agent nemo-quality ran with .*nemo-quality\.md/],
+    [{ agent: "nemo-architect" }, /agent nemo-architect is not shipped by .*; it came from another install/],
+    [{ routerPath: null, readPath: null }, /no session evidence that skill:\/\/super-nemo was loaded/],
+  ]) {
+    const r = smokeRepo(t);
+    provenance(r, { ...good, ...change });
+    const res = assertRunArgs(["--source", src, "light", r.sessions, r.dir]);
+    assert.equal(res.code, 1, `${JSON.stringify(change)}\n${res.out}`);
+    assert.match(res.out, why);
+    assert.match(res.out, /smoke: FAIL/);
+  }
+});
+
+test("smoke.sh --source plants the checkout for the run, and --metrics writes the run's metrics", (t) => {
+  const metrics = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-metrics-"))), "light.json");
+  t.after(() => fs.rmSync(path.dirname(metrics), { recursive: true, force: true }));
+  const agentFile = fs.readFileSync(path.join(REPO, "agents", "nemo-quality.md"), "utf8");
+  const [, front, body] = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(agentFile);
+  const fm = YAML.parse(front);
+  const subagent = JSON.stringify([
+    { type: "session_init", agent: "nemo-quality", systemPrompt: `Base rules.\n\n${body}\n\nContext.`,
+      tools: [...String(fm.tools).split(",").map((s) => s.trim()), "yield"], outputSchema: fm.output, spawns: fm.spawns ?? "" },
+    ...(fm.autoloadSkills ?? []).map((name) => ({ type: "custom_message", customType: "skill-prompt", details: { name, path: `.omp/skills/${name}/SKILL.md` } })),
+  ]);
+  const res = smokeScript(t, {}, { mode: "light", flags: ["--metrics", metrics, "--source", REPO],
+    env: { SMOKE_SKILL: ".omp/skills/super-nemo/SKILL.md", SMOKE_SUBAGENT: subagent } });
+  assert.equal(res.code, 0, res.out);
+  const run = res.calls.find((args) => args[0] === "-p");
+  assert.deepEqual(run.slice(run.indexOf("--no-extensions"), run.indexOf("--no-extensions") + 3), ["--no-extensions", "-e", path.join(REPO, "extensions", "super-nemo.js")]);
+  assert.deepEqual(res.planted, [path.join(REPO, "skills", "super-nemo"), path.join(REPO, "agents", "nemo-quality.md")]);
+  const m = JSON.parse(fs.readFileSync(metrics, "utf8"));
+  assert.equal(m.passed, true, m.failures.join("\n"));
+  assert.equal(m.source.path, REPO);
+  assert.equal(typeof m.wallSeconds, "number");
+  assert.equal(m.ompExit, 0);
+
+  const unproven = smokeScript(t, {}, { mode: "light", flags: ["--source", REPO], env: { SMOKE_SUBAGENT: subagent } });
+  assert.equal(unproven.code, 1, unproven.out);
+  assert.match(unproven.out, /no session evidence that skill:\/\/super-nemo was loaded/);
+  const noAgent = smokeScript(t, {}, { mode: "light", flags: ["--source", REPO], env: { SMOKE_SKILL: ".omp/skills/super-nemo/SKILL.md" } });
+  assert.equal(noAgent.code, 1, noAgent.out);
+  assert.match(noAgent.out, /no recorded session shows that dispatched agent nemo-quality ran/);
+
+  const failed = smokeScript(t, {}, { mode: "light", flags: ["--metrics", metrics], env: { SMOKE_OMP_EXIT: "1" } });
+  assert.equal(failed.code, 1, failed.out);
+  assert.match(failed.out, /omp exited with 1/);
+  assert.equal(JSON.parse(fs.readFileSync(metrics, "utf8")).passed, false);
+});
+
+test("smoke.sh rejects bad usage with exit 2 before running omp", (t) => {
+  const notCheckout = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-not-checkout-")));
+  t.after(() => fs.rmSync(notCheckout, { recursive: true, force: true }));
+  for (const flags of [["--metrics"], ["--bogus"], ["--metrics", path.join(notCheckout, "missing", "m.json")], ["--source", notCheckout],
+    ["--source", path.join(notCheckout, "missing")], ["normal"]]) {
+    const res = smokeScript(t, {}, { mode: "light", flags });
+    assert.equal(res.code, 2, `${flags.join(" ")}\n${res.out}`);
+    assert.equal(res.calls.length, 0, flags.join(" "));
+  }
+});
+
+// ---------------------------------------------------------------- compare.mjs
+
+const compare = (...args) => {
+  const res = spawnSync("node", [path.join(REPO, "evals", "compare.mjs"), ...args], { encoding: "utf8", env: cleanEnv });
+  return { code: res.status, out: res.stdout, err: res.stderr };
+};
+
+test("compare.mjs prints before/after deltas of two metrics files", (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-compare-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const before = path.join(dir, "before.json");
+  const after = path.join(dir, "after.json");
+  fs.writeFileSync(before, JSON.stringify({
+    mode: "normal", passed: true, source: { head: "abc123" }, wallSeconds: 100, taskCalls: 5, spawned: 7, toolCalls: { main: 20, total: 80 },
+    tokens: { input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, total: 1200 }, cost: 1.5, agents: { "nemo-quality": 1, "nemo-architect": 1 },
+  }));
+  fs.writeFileSync(after, JSON.stringify({
+    mode: "normal", passed: false, failures: ["missing agent nemo-qa"], source: { head: "def456" }, wallSeconds: 80, taskCalls: 5, spawned: 6,
+    toolCalls: { main: 25, total: 60 }, tokens: null, cost: null, agents: { "nemo-quality": 2 },
+  }));
+  const res = compare(before, after);
+  assert.equal(res.code, 0, res.err);
+  const row = (label) => res.out.split("\n").find((l) => l.startsWith(`| ${label} `))?.split("|").slice(1, -1).map((c) => c.trim());
+  assert.deepEqual(row("wall seconds"), ["wall seconds", "100", "80", "-20 (-20%)"]);
+  assert.deepEqual(row("task calls"), ["task calls", "5", "5", "0"]);
+  assert.deepEqual(row("tool calls (main)"), ["tool calls (main)", "20", "25", "+5 (+25%)"]);
+  assert.deepEqual(row("cost"), ["cost", "1.5", "n/a", "changed"]);
+  assert.deepEqual(row("agent nemo-architect"), ["agent nemo-architect", "1", "0", "-1 (-100%)"]);
+  assert.deepEqual(row("agent nemo-quality"), ["agent nemo-quality", "1", "2", "+1 (+100%)"]);
+  assert.deepEqual(row("source"), ["source", "abc123", "def456", "changed"]);
+  assert.match(res.out, /after run failed: missing agent nemo-qa/);
+  assert.doesNotMatch(res.out, /different modes/);
+
+  fs.writeFileSync(after, JSON.stringify({ mode: "critical", passed: true }));
+  assert.match(compare(before, after).out, /the runs used different modes \(normal vs critical\)/);
+});
+
+test("compare.mjs exits 2 on bad usage and 1 on unreadable metrics", (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-compare-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const ok = path.join(dir, "ok.json");
+  fs.writeFileSync(ok, "{}");
+  for (const args of [[], [ok], [ok, ok, ok]]) {
+    const res = compare(...args);
+    assert.equal(res.code, 2, args.join(" "));
+    assert.match(res.err, /usage: compare\.mjs <before\.json> <after\.json>/);
+  }
+  for (const text of [null, "not json", "[]", "null", "3"]) {
+    const bad = path.join(dir, "bad.json");
+    if (text === null) fs.rmSync(bad, { force: true });
+    else fs.writeFileSync(bad, text);
+    const res = compare(ok, bad);
+    assert.equal(res.code, 1, String(text));
+    assert.match(res.err, /cannot read .*bad\.json/);
+  }
 });
