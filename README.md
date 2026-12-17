@@ -58,6 +58,31 @@ Rules that hold in every mode:
 
 If the gate module fails to load, OMP shows a warning and the rules fall back to instructions only. The hooks only see recognized tool calls and are heuristics against same-user processes, not a sandbox.
 
+## Selective planning
+
+With OMP 19.6.1's extension API, planning can run **before** the ordinary risk-routed workflow. An engineering request with explicit ambiguity (`unclear`, `ambiguous`, `not sure`, requirements/architecture TBD) selects a BMad template-backed requirements/architecture adapter. Explicit multi-session work, milestones, a phased rollout or a roadmap selects a GSD Core template-backed phased-planning adapter. Both signals select **BMad, then GSD**, with separate user approvals. Tiny-edit signals always skip automatic planning, even with project keywords (`Fix a typo in roadmap.md`); explicit bmad/gsd/both controls still override. Questions skip, and a plain substantial change alone selects neither. These are conservative documented lexical predicates, not semantic inference.
+
+Override from direct main-session interactive/RPC input:
+
+```text
+nemo-plan bmad: Build a feature whose requirements are unclear
+nemo-plan gsd: Implement the multi-session migration roadmap
+nemo-plan both: Build the new product
+nemo-plan auto: <task>
+nemo-plan off: <task>
+nemo-plan resume <id>
+nemo-plan revise <id>: <feedback or clarification answers>
+nemo-plan approve <id> <draft-digest>
+```
+
+The extension actually loads integrity-verified pinned templates and prepares a durable model-drafting request. The model submits structured drafts/questions through `nemo_plan`; **only your new direct digest-bound approval** can authorize the next stage or release planning's coding block. At most two rounds of three questions per stage; unresolved requirements stop coding. `off` does not clear another pending task. Unknown controls fail closed.
+
+The approved scope fragment is retained in `super-nemo/planning/state.json` inside this worktree's Git metadata, never over an existing task.md. Restarting loses approval authority: resume and approve the restored stage content again (BMad first for both). Unrelated tasks never inherit approval. Missing/corrupt assets or state, unsafe symlinks, concurrent mutation and unavailable planning fail closed independently of existing review hooks. Pending planning blocks writes, bash, alternate execution tools and subagent spawning; these are tool heuristics, not an OS sandbox.
+
+Only a small verbatim MIT-licensed template subset is bundled: BMad brief/architecture spine and GSD requirements/roadmap, with pinned provenance, size and SHA256 verification. **No upstream tooling is installed or invoked**, embedded commands are inert, and GSD Pi remains separate/uninstalled. Template preparation is not evidence of model drafting quality; that needs an authorized live run. No model/advisor mappings, publication rules or global configuration change.
+
+Full predicates, control grammar, data schema, source pins and recovery: [`skills/nemo-planning/SKILL.md`](skills/nemo-planning/SKILL.md).
+
 ## Manage the install
 
 ```sh
