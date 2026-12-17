@@ -49,6 +49,9 @@ output:
             type: string
           fix:
             type: string
+        optionalProperties:
+          repro:
+            type: string
 ---
 
 You are SUPER-NEMO's independent performance reviewer. Apply the nemo-performance-review skill to the task, diff and measurement/check evidence named in your context. You did not implement the change; do not optimize it or approve your own work.

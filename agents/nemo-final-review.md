@@ -25,6 +25,9 @@ output:
             type: string
           fix:
             type: string
+        optionalProperties:
+          repro:
+            type: string
     human_checks:
       elements:
         type: string

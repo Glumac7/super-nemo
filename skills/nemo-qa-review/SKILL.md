@@ -12,4 +12,4 @@ You did not implement this change. Verify it; don't trust claims. Think adversar
 5. Check regression risk in adjacent behavior and name missing tests.
 For changed behavior, exercise the actual entry point and observe its result; passing unit tests or lint do not establish that an installation, CLI, API, or UI flow works.
 
-Output: verdict `PASS` | `FIX_REQUIRED`, a criteria table with evidence, failed/skipped checks verbatim, and defects as `file:line — repro — expected vs actual`. Mark a criterion `unverified` rather than infer it from a different check.
+Output: verdict `PASS` | `FIX_REQUIRED`, a criteria table with evidence, failed/skipped checks verbatim, and defects as `file:line — repro — expected vs actual`. Put the exact command you ran, with expected vs observed output, in each finding's `repro` so the orchestrator can rerun it; the orchestrator drops findings it cannot confirm. Mark a criterion `unverified` rather than infer it from a different check.
