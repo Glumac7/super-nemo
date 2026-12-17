@@ -11,6 +11,14 @@ Standards: `~/.super-nemo/current/standards/ENGINEERING.md`. Repository and comp
 
 SUPER-NEMO runs on OMP with the `nemo-*` task agents. If your `task` tool does not offer `nemo-implementer`, you are not in OMP. Without a `super-nemo` prefix, ignore this skill and work normally. With a prefix, don't emulate the workflow: tell the user to run `omp "<their original message>"` from the repository, and stop.
 
+## Selective planning before implementation
+
+When the extension prepares a planning request or the user supplies `nemo-plan` controls, read `skill://nemo-planning`. Planning selection is separate from risk mode: explicit ambiguity selects the BMad template-backed requirements/architecture adapter; explicit multi-session/milestone/roadmap work selects the GSD Core phased-planning adapter. Both run sequentially, with explicit content-digest user approval of BMad before GSD. Tiny-edit signals always skip automatic selection even alongside ambiguity/project keywords; explicit bmad/gsd/both controls still override. Reading/questions and ordinary substantial changes without planning signals also skip. See that skill for the exact conservative predicates.
+
+The extension loads verified real templates, persists the task/request, and accepts structured model drafting through `nemo_plan`. Loading means prepared, not completed. Only new direct main-session interactive/RPC `nemo-plan approve <id> <draft-digest>` input grants approval; a tool, subagent, prose assent or persisted status cannot. Resume after restart requires fresh stage approvals. At most two clarification rounds with three questions each; unresolved material scope stops before coding. `nemo-plan revise <id>: <answers/feedback>` supplies answers or requests changes. `nemo-plan off: <new task>` never clears another pending plan.
+
+Planning blocks coding/alternate execution/subagent surfaces while pending and fails closed on unsafe/corrupt/unavailable state or assets, independently of existing review hooks. Approved requirements, acceptance criteria and phases are retained as a scope fragment in the worktree Git metadata planning ledger; incorporate them into the existing scope contract without overwriting task.md. New unrelated tasks never inherit approval. These are inert template-backed adapters, not full BMad/GSD tooling or a replacement coding/review loop. GSD Pi is not installed. All following ownership, review, risk and publication controls remain required; no model/advisor changes.
+
 ## 1. Route
 
 An explicit mode wins. For `super-nemo:` or an unprefixed engineering request (AUTO), classify:
