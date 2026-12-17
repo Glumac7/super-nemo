@@ -110,6 +110,7 @@ Gotchas:
 | --- | --- |
 | `skills/super-nemo/` | The workflow ([`SKILL.md`](skills/super-nemo/SKILL.md) router and its on-demand rule files) and the fallback PR template |
 | `skills/nemo-*-review/`, `skills/super-nemo-security-review/` | Review skills used by the reviewer agents |
+| `skills/design-inspiration/` | Visual design research for UI work (example sites, capture and contact-sheet tools), loaded from `ui.md` |
 | `agents/` | Implementer, tester and reviewer agent definitions |
 | `extensions/super-nemo.js` | OMP extension: mechanical gates and the update notice |
 | `standards/ENGINEERING.md`, `blocks/AGENTS.md` | Engineering baseline and the block installed into `AGENTS.md` |
