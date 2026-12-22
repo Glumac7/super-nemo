@@ -1,14 +1,10 @@
 #!/bin/bash
-# usage: shot.sh <url> <out-prefix> [width] [height] [budget-ms...]
-# One PNG per virtual-time budget (animation frames) via headless Google Chrome; each run is killed after SHOT_TIMEOUT s (default 180).
-# CHROME overrides the browser binary. Headless Brave can hang; prefer Chrome.
-chrome="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
-url="$1"; out="$2"; w="${3:-1280}"; h="${4:-800}"; shift 4 2>/dev/null
-budgets=("$@"); [ ${#budgets[@]} -eq 0 ] && budgets=(4000)
-prof=$(mktemp -d /tmp/shot-prof.XXXXXX)
-trap 'rm -rf "$prof"' EXIT
-for b in "${budgets[@]}"; do
-  perl -e 'alarm shift; exec @ARGV' "${SHOT_TIMEOUT:-180}" "$chrome" --headless=new --user-data-dir="$prof" --no-first-run --hide-scrollbars --mute-audio \
-    --window-size="$w,$h" --virtual-time-budget="$b" --screenshot="${out}-${b}.png" "$url" >/dev/null 2>&1 \
-    || echo "fail $url $b" >&2
-done
+# usage: shot.sh <url> <out-prefix> [width=1280] [height=800] [budget-ms...=4000]   (url with its scheme: https:, file:, data:)
+# One <out-prefix>-<budget>.png per budget via headless Google Chrome, at exactly width x height.
+# A budget is real time in ms after the page's load event; several budgets give animation frames, late content needs a longer one.
+# Exit: 0 all written, 1 at least one failed (reason on stderr), 2 bad arguments. Needs node >= 20.
+# CHROME overrides the browser binary (headless Brave can hang; prefer Chrome); SHOT_TIMEOUT = seconds per budget,
+# including browser start and page load (default 180).
+command -v node >/dev/null || { echo "shot.sh: node (>= 20) not found on PATH" >&2; exit 127; }
+dir="${BASH_SOURCE[0]%/*}"; [ "$dir" = "${BASH_SOURCE[0]}" ] && dir=.
+exec node "$dir/shot.mjs" "$@"

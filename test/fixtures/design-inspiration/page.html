@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Everything the screenshot test reads: viewport size, right edge, and three bars that grow 0.1 px per ms for 5 s. -->
+<style>
+  * { margin: 0 }
+  body { background: rgb(255, 0, 0); overflow: hidden }
+  div { position: absolute; left: 0; height: 40px; background: rgb(0, 0, 0) }
+  #edge { left: auto; right: 0; top: 100px; width: 6px; background: rgb(0, 0, 255) }
+  #timer { top: 200px }
+  #css { top: 260px; animation: grow 5s linear forwards }
+  #waapi { top: 320px }
+  @keyframes grow { from { width: 0 } to { width: 500px } }
+</style>
+<div id="edge"></div><div id="timer"></div><div id="css"></div><div id="waapi"></div>
+<script>
+  if (`${innerWidth}x${innerHeight}` === location.hash.slice(1)) document.body.style.background = 'rgb(0, 255, 0)';
+  const start = performance.now(), byId = (id) => document.getElementById(id);
+  setInterval(() => { byId('timer').style.width = `${Math.min(500, (performance.now() - start) / 10)}px`; }, 20);
+  byId('waapi').animate([{ width: '0px' }, { width: '500px' }], { duration: 5000, fill: 'forwards' });
+</script>
