@@ -24,6 +24,10 @@ Details live in on-demand files. Read each one when its trigger applies; its rul
 
 SUPER-NEMO runs on OMP with the `nemo-*` task agents. If your `task` tool does not offer `nemo-implementer`, you are not in OMP. Without a `super-nemo` prefix, ignore this skill and work normally. With a prefix, don't emulate the workflow: tell the user to run `omp "<their original message>"` from the repository, and stop.
 
+## Selective planning before implementation
+
+When the extension prepares a planning request or the user sends a `nemo-plan` control, read `skill://nemo-planning` and follow it. Planning is separate from risk mode and never replaces the ownership, review, risk or publication controls below; while a plan is pending, implementation stays blocked.
+
 ## 1. Route
 
 An explicit mode wins. For `super-nemo:` or an unprefixed engineering request (AUTO), classify:

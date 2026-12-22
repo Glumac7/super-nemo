@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -231,9 +231,93 @@ export function registerUpdateNotice(pi, { home = os.homedir(), fetchImpl = glob
 // Mechanical gates live in lib/gate.mjs next to this file's real checkout (OMP loads the symlink).
 // A checkout without it (or an import failure) keeps the prose-only workflow instead of breaking OMP.
 const GATE = pathToFileURL(path.join(path.dirname(SOURCE), "..", "lib", "gate.mjs")).href;
+const PLANNING = pathToFileURL(path.join(path.dirname(SOURCE), "..", "lib", "planning-extension.mjs")).href;
+const PLANNING_FAILURES = new Set();
+let planningSelected = false;
+
+// Independent of the planning import and its registration. A broken planner must not disable
+// existing review hooks or grant coding permission. This deliberately conservative fallback
+// recognizes selection, not completion; it can never approve a task. Its routing predicate is a
+// minimal duplicate of routePlanning on purpose: importing it would make this boundary fail
+// together with the planner modules it exists to back up.
+function planningBoundary(pi) {
+  const identity = {};
+  const fail = () => { PLANNING_FAILURES.add(identity); planningSelected = true; };
+  const reads = new Set(["read", "grep", "glob", "yield", "nemo_plan"]);
+  const blocked = (event) => PLANNING_FAILURES.size && planningSelected &&
+    (!reads.has(event.toolName) && !(event.toolName === "lsp" && ["status", "capabilities", "diagnostics", "symbols", "definition", "references", "hover", "type_definition", "implementation"].includes(event.input?.action)));
+  const prefix = /^super-nemo(?:\s+(?:light|normal|critical))?:\s*/i;
+  const automatic = (prompt) => {
+    const text = prompt.trim().replace(prefix, "");
+    return /^(implement|add|build|create|design|refactor|migrate|fix|support)\b/i.test(text) &&
+      !/\b(typo|rename|comment|tiny|one-line|small fix)\b/i.test(text) &&
+      /\b(unclear|ambiguous|not sure|help (?:define|clarify|decide)|(?:requirements|architecture)\s+(?:are\s+|is\s+)?(?:TBD|unspecified)|multi-session|multiple sessions|milestones?|phased rollout|roadmap)\b/i.test(text);
+  };
+  // Conservative over-approximation of the planner for every way this prompt could be one direct
+  // submission or several queued ones joined by blank lines (a false block is acceptable, a false
+  // allow is not). Every run of consecutive paragraphs is routed, starting after a leading auto
+  // control prefix; a valid off control exempts only runs it starts. Any other control, malformed
+  // ones included, selects.
+  const selects = (prompt) => {
+    const parts = prompt.split("\n\n");
+    if (parts.length > 64) return true;
+    for (let i = 0; i < parts.length; i++) {
+      const control = /^nemo-plan (off|auto): (?=[^\n])/.exec(parts[i]);
+      if (!control && /^nemo-plan\b/i.test(parts[i].trim().replace(prefix, ""))) return true;
+      if (control?.[1] === "off") continue;
+      let text = control ? parts[i].slice(control[0].length) : parts[i];
+      for (let j = i; j < parts.length; j++) {
+        if (j > i) text += `\n\n${parts[j]}`;
+        if (automatic(text)) return true;
+      }
+    }
+    return false;
+  };
+  pi.on("before_agent_start", (event, ctx) => {
+    // Without a failure, a later one marks planning selected anyway (fail), so routing is skipped.
+    if (ctx.agent?.kind !== "main" || event.reason === "revive" || !PLANNING_FAILURES.size) return;
+    // Nothing here clears an earlier selection.
+    if (selects(String(event.prompt ?? ""))) planningSelected = true;
+    if (planningSelected) return { message: { customType: "nemo-planning-unavailable", content: "SUPER-NEMO planning unavailable. Selected/persisted planning cannot be inspected or approved; implementation is blocked. Existing review and publication gates remain required.", display: true } };
+  });
+  pi.on("session_start", (_event, ctx) => {
+    if (!PLANNING_FAILURES.size) return;
+    // Only Git naming this worktree's metadata plus a provably absent fixed state path rules out a
+    // pending plan. Git discovery failures (missing executable included) and unsafe components select.
+    // Never interpret persisted status as approval.
+    try {
+      const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null" };
+      for (const key of GIT_LOCATION) delete env[key];
+      let current = execFileSync("git", ["-C", ctx.cwd, "rev-parse", "--absolute-git-dir"], { env, encoding: "utf8", timeout: 3000, maxBuffer: 16000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+      for (const part of ["super-nemo", "planning", "state.json"]) {
+        const s = stat(current = path.join(current, part));
+        if (!s) break;
+        if (part === "state.json" || s.isSymbolicLink() || !s.isDirectory()) { planningSelected = true; break; }
+      }
+    } catch {
+      planningSelected = true;
+    }
+    if (ctx.hasUI) ctx.ui.notify("SUPER-NEMO planning module unavailable; selected planning stays blocked. Existing review gates are loaded separately.", "warning");
+  });
+  pi.on("tool_call", (event) => {
+    if (blocked(event)) return { block: true, reason: "SUPER-NEMO planning unavailable; implementation cannot proceed." };
+  });
+  pi.on("before_subagent_spawn", () => {
+    if (PLANNING_FAILURES.size && planningSelected) return { block: true, reason: "SUPER-NEMO planning unavailable; cannot delegate implementation." };
+  });
+  return { fail, recover: () => PLANNING_FAILURES.delete(identity), unavailable: () => PLANNING_FAILURES.add(identity) };
+}
 
 export default async function superNemo(pi) {
   registerUpdateNotice(pi);
+  const boundary = planningBoundary(pi);
+  try {
+    (await import(PLANNING)).registerPlanning(pi, { onFailure: boundary.fail, onRecovery: boundary.recover });
+  } catch (error) {
+    boundary.unavailable();
+    console.error(`SUPER-NEMO planning NOT loaded (${error?.message ?? error}); selected planning fails closed.`);
+  }
+  // Deliberately separate failure boundaries: neither optional module suppresses the other.
   try {
     (await import(GATE)).register(pi);
   } catch (error) {

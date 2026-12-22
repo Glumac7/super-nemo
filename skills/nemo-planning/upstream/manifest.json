@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "description": "Verbatim MIT-licensed template subset. Template commands are inert guidance, never executed. No upstream tooling installed.",
+  "files": [
+    {
+      "stage": "bmad",
+      "repository": "bmad-code-org/BMAD-METHOD",
+      "commit": "466d3822ba28eeff215d08a52500b2aa4df06cf3",
+      "sourcePath": "skills/method/bmod-method/doc-templates/template-brief.md",
+      "file": "bmad/template-brief.md",
+      "bytes": 3349,
+      "sha256": "83629ca753557d784e5fee078c5ef468857a4f96089cd841d7ccc728943e7d8a"
+    },
+    {
+      "stage": "bmad",
+      "repository": "bmad-code-org/BMAD-METHOD",
+      "commit": "466d3822ba28eeff215d08a52500b2aa4df06cf3",
+      "sourcePath": "skills/method/bmod-method/doc-templates/template-arch-spine.md",
+      "file": "bmad/template-arch-spine.md",
+      "bytes": 7755,
+      "sha256": "618b1004f48dd4b48cfd84bc0baca21896c6b45e74613c53071921707e5269c3"
+    },
+    {
+      "stage": "bmad",
+      "repository": "bmad-code-org/BMAD-METHOD",
+      "commit": "466d3822ba28eeff215d08a52500b2aa4df06cf3",
+      "sourcePath": "LICENSE",
+      "file": "bmad/LICENSE",
+      "bytes": 1572,
+      "sha256": "0aa79baf6328b4a1e694ce10a12ffc36d7666554da128dff0e8fcda0fc536a66"
+    },
+    {
+      "stage": "gsd",
+      "repository": "open-gsd/gsd-core",
+      "commit": "e46dad9802760b02a0e623065320d78c4c88fcef",
+      "sourcePath": "gsd-core/templates/requirements.md",
+      "file": "gsd/requirements.md",
+      "bytes": 6071,
+      "sha256": "a44de4c2f146e473265777500951b12642553606b613168001ed2577d9e968d4"
+    },
+    {
+      "stage": "gsd",
+      "repository": "open-gsd/gsd-core",
+      "commit": "e46dad9802760b02a0e623065320d78c4c88fcef",
+      "sourcePath": "gsd-core/templates/roadmap.md",
+      "file": "gsd/roadmap.md",
+      "bytes": 5666,
+      "sha256": "1a9af5f79051f175e35b554c1915122d7a575dd84b6543886f3f0ef7a8a03817"
+    },
+    {
+      "stage": "gsd",
+      "repository": "open-gsd/gsd-core",
+      "commit": "e46dad9802760b02a0e623065320d78c4c88fcef",
+      "sourcePath": "LICENSE",
+      "file": "gsd/LICENSE",
+      "bytes": 1065,
+      "sha256": "3a160aec61eeb28e75e8017346ee190db07986a09c4bd72555cc706f1d99e27e"
+    }
+  ]
+}
