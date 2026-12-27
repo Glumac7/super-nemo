@@ -1,0 +1,16 @@
+#!/bin/bash
+# Stand-in for omp: records how it was called, then plays the agent script the test wrote to <state>/agent.sh.
+STATE="$(cd "${0%/*}/../state" && pwd)" || exit 97
+unexpected() { printf 'omp: %s\n' "$*" >> "$STATE/unexpected"; exit 97; }
+if [ -e "$STATE/installing" ]; then
+  [ "$1" = --version ] && { echo "omp/19.8.14"; exit 0; }
+  exit 1
+fi
+[ "$1" = -p ] || unexpected "$@"
+[ -f "$STATE/agent.sh" ] || unexpected "started without an agent script"
+n=1
+while [ -e "$STATE/omp-$n.argv" ]; do n=$((n + 1)); done
+printf '%s\0' "$@" > "$STATE/omp-$n.argv"
+pwd -P > "$STATE/omp-$n.cwd"
+/usr/bin/env > "$STATE/omp-$n.env"
+. "$STATE/agent.sh"

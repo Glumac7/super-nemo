@@ -1,0 +1,33 @@
+#!/bin/bash
+# Stand-in for launchctl. Loaded jobs are copies of their plist in <state>/jobs. Like the real one, bootout returns
+# before the job is gone, and bootstrap fails while a job with that label exists.
+STATE="$(cd "${0%/*}/../state" && pwd)" || exit 97
+unexpected() { printf 'launchctl: %s\n' "$*" >> "$STATE/unexpected"; exit 97; }
+domain="gui/$(/usr/bin/id -u)"
+/bin/mkdir -p "$STATE/jobs" "$STATE/leaving"
+if [ -e "$STATE/broken-$1" ]; then echo "launchctl: internal failure" >&2; exit "$(/bin/cat "$STATE/broken-$1")"; fi
+case "$1" in
+  print)
+    [ $# = 2 ] && [ "${2%/*}" = "$domain" ] || unexpected "$@"
+    label="${2##*/}"
+    if [ -e "$STATE/leaving/$label" ]; then /bin/rm "$STATE/leaving/$label"; exit 0; fi
+    [ -e "$STATE/jobs/$label" ] || { echo "Could not find service" >&2; exit 113; } ;;
+  bootout)
+    [ $# = 2 ] && [ "${2%/*}" = "$domain" ] || unexpected "$@"
+    label="${2##*/}"
+    [ -e "$STATE/jobs/$label" ] || { echo "Boot-out failed: 3: No such process" >&2; exit 3; }
+    /bin/mv "$STATE/jobs/$label" "$STATE/leaving/$label" ;;
+  bootstrap)
+    [ $# = 3 ] && [ "$2" = "$domain" ] || unexpected "$@"
+    label="$(/usr/bin/plutil -extract Label raw -o - "$3")" || unexpected "$@"
+    if [ -e "$STATE/bootstrap-fails" ]; then
+      left=$(($(/bin/cat "$STATE/bootstrap-fails") - 1))
+      if [ "$left" = 0 ]; then /bin/rm "$STATE/bootstrap-fails"; else echo "$left" > "$STATE/bootstrap-fails"; fi
+      echo "Bootstrap failed: 5: Input/output error" >&2; exit 5
+    fi
+    [ ! -e "$STATE/jobs/$label" ] && [ ! -e "$STATE/leaving/$label" ] || { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
+    /bin/cp "$3" "$STATE/jobs/$label"
+    # The job is loaded, but launchctl reports a failure and stops answering.
+    if [ -e "$STATE/bootstrap-breaks" ]; then /bin/mv "$STATE/bootstrap-breaks" "$STATE/broken-print"; echo "Bootstrap failed: 5" >&2; exit 5; fi ;;
+  *) unexpected "$@" ;;
+esac

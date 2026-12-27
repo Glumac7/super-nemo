@@ -1,0 +1,6 @@
+#!/bin/bash
+# Stand-in for osascript: one file with NUL-separated arguments per notification.
+STATE="$(cd "${0%/*}/../state" && pwd)" || exit 97
+n=1
+while [ -e "$STATE/notification-$n" ]; do n=$((n + 1)); done
+printf '%s\0' "$@" > "$STATE/notification-$n"

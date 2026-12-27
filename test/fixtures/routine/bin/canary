@@ -1,0 +1,4 @@
+#!/bin/bash
+# Leaves a trace when a shell interprets a name that contains $(canary).
+STATE="$(cd "${0%/*}/../state" && pwd)" || exit 97
+echo fired >> "$STATE/pwned"
