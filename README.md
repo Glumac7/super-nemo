@@ -43,7 +43,7 @@ Rules that hold in every mode:
 - **Scope contract.** Before work, the orchestrator records the requested outcome, acceptance criteria, non-goals and allowed production/test paths. Agents can't widen it. Material changes to the outcome, architecture, security risk or public contracts need your decision.
 - **Approach check** (NORMAL/CRITICAL). Before implementing, the orchestrator asks whether a simpler sound approach reaches the same outcome. It asks again when an assumption fails or new repositories, dependencies or contracts become necessary. CRITICAL also repeats it before costly or hard-to-reverse steps.
 - **Separate authorship.** Authors never approve their own work. In NORMAL/CRITICAL, implementers own production code. After the source is integrated, `nemo-tester` writes only allowlisted tests and fixtures, in a disposable copy of that exact source. The orchestrator verifies the source snapshot is unchanged and applies only validated test changes. This is a workflow rule, not an OS sandbox.
-- **Local by default.** Work happens on a non-protected branch, and changes stay local. Only an explicit request in the session lets the orchestrator commit and run `sn publish`, which pushes the feature branch and opens a **draft** PR. It never merges, deploys or marks a PR ready.
+- **Local by default.** Work happens on a non-protected branch, and changes stay local. Only an explicit request in the session (or your approval of a [routine](#routines)) lets the orchestrator commit and run `sn publish`, which pushes the feature branch and opens a **draft** PR. It never merges, deploys or marks a PR ready.
 - **Proof-backed findings.** A reviewer finding is fixed only after the orchestrator confirms it: it reruns the finding's `repro` (command plus expected vs observed) or reads the cited `file:line`. Unconfirmed findings are recorded as refuted, with the reason, and not fixed.
 - **Gates not run.** Infrastructure failures (quota, auth, timeout) leave a gate *not run*, never passed.
 
@@ -83,6 +83,43 @@ Only a small verbatim MIT-licensed template subset is bundled: BMad brief/archit
 
 Full predicates, control grammar, data schema, source pins and recovery: [`skills/nemo-planning/SKILL.md`](skills/nemo-planning/SKILL.md).
 
+## Routines
+
+A routine is a maintenance task that runs on its own, on a schedule or when you start it. Routines need macOS and an installed SUPER-NEMO. The only one so far is `dead-code`, which removes one small batch of provably unused code.
+
+```sh
+cd ~/code/my-app
+sn routine add dead-code --no-publish   # shows what it may do, then asks; manual runs only
+sn routine run dead-code-my-app         # run it now
+sn routine add dead-code --weekly       # same routine, now weekly and allowed to open draft PRs
+sn routine list                         # schedules and last results
+sn routine remove dead-code-my-app      # stop it; result branches stay
+```
+
+Each run starts from the latest base branch in its own worktree under `~/.super-nemo/routines/<id>/`, not in your checkout. It goes through the normal workflow and reviews, and ends as one of these:
+
+| Result | What you get |
+| --- | --- |
+| `changed` | One new branch `super-nemo/routine-…`. It is pushed with a **draft** PR if `origin` is on GitHub, only pushed on other hosts, and stays local without an `origin` or with `--no-publish` |
+| `nothing` | Nothing was safe to remove |
+| `blocked`, `failed` | The work so far, saved as a patch in `~/.super-nemo/routines/<id>/runs/<time>/` with the logs. If the change itself was fine but publishing or cleanup went wrong, its branch is kept instead, and later runs wait for it as they do after `changed` |
+| `skipped` | The last result is still waiting: its PR is open, or its local branch is neither merged nor deleted |
+
+You get a notification for `changed`, `blocked` and `failed`; `sn routine run` exits `1` for the last two. SUPER-NEMO checks a reported change against Git before it counts.
+
+- **Your approval is standing.** Saying yes to `sn routine add` (or passing `--yes`) lets every later run commit, push its own branch and open a draft PR to the `origin` shown there. If `origin` changes (its fetch or push URL, including the login in it, or repository settings for connecting such as `core.sshCommand`), runs fail until you add the routine again. It never has permission to merge or mark a PR ready.
+- **Caps.** Each run stops at $20 or 2 hours; change that with `--max-cost` and `--max-time`. Requests already in flight can go slightly over.
+- **Schedule.** Weekly means Monday 03:00. A sleeping Mac runs it when it wakes; one that is switched off waits for the next week.
+- **Changing settings.** Run `add` again. Base and caps keep their values unless you pass them; `--weekly` and `--no-publish` apply only if you pass them again.
+- **Tuning.** Put instructions for one repository in `~/.super-nemo/routines/<id>/notes.md`, for example code to leave alone.
+- **Git LFS and other filters.** Outside the agent, a run never executes Git hooks, filters or fsmonitor programs, because the agent could have changed them. Files under a filter are therefore checked out as stored (LFS pointers), and a saved patch has them as they were on disk. The run's summary says so.
+- **Connecting to `origin`** still uses the SSH, proxy and credential programs from your Git config. Those set in the repository itself are part of what you approve with `add`. These checks can't stop another process running as you from changing Git config in the middle of a run.
+- **Partial clones** (`git clone --filter=…`) are refused; use a full clone.
+- `sn uninstall` refuses while routines are set up and lists the commands to remove them.
+
+> [!WARNING]
+> **A routine is not a sandbox.** Its agent runs commands without asking, with your account's access to files, credentials and the network. The deny patterns and gates are the only command limit, and text in the repository can try to mislead the agent. `--no-publish` is an instruction plus a check of the routine's own branch afterwards, not a technical block on every push. Only add routines for repositories you trust.
+
 ## Manage the install
 
 ```sh
@@ -91,6 +128,7 @@ sn verify      # check links and skills; --smoke also runs live light + normal e
 sn update      # fast-forward the checkout, reapply your recorded answers
 sn uninstall   # remove what install added, restore settings where safe
 sn publish     # in a repo: push the current feature branch and open a draft PR
+sn routine     # scheduled maintenance runs: add, list, run, remove
 sn --help      # all flags
 ```
 
@@ -141,7 +179,8 @@ Gotchas:
 | `standards/ENGINEERING.md`, `blocks/AGENTS.md` | Engineering baseline and the block installed into `AGENTS.md` |
 | `watchdog/` | Advisor guidance (`WATCHDOG.md`/`.yml`) |
 | `config/deny-patterns.json` | Bash allow/deny patterns added to OMP config |
-| `sn`, `install.sh`, `lib/` | CLI and installer (`lib/sn.mjs` entry point), `sn publish` and gate logic |
+| `routines/` | Prompts for `sn routine` |
+| `sn`, `install.sh`, `lib/` | CLI and installer (`lib/sn.mjs` entry point), `sn publish`, `sn routine` and gate logic |
 | `test/`, `evals/` | Unit tests and live smoke evals |
 | `.github/pull_request_template.md` | PR template for *this* repo only |
 

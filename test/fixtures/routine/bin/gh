@@ -1,0 +1,21 @@
+#!/bin/bash
+# Stand-in for gh: pull requests are files in <state>/prs, one per head branch.
+STATE="$(cd "${0%/*}/../state" && pwd)" || exit 97
+unexpected() { printf 'gh: %s\n' "$*" >> "$STATE/unexpected"; exit 97; }
+printf '%s\n' "$*" >> "$STATE/gh.log"
+[ -z "${GH_REPO+x}${GH_HOST+x}" ] || unexpected "GH_REPO or GH_HOST reached gh"
+[ -e "$STATE/gh-down" ] && { echo "gh: could not connect" >&2; exit 1; }
+head= repo= base= draft=false
+for a; do
+  case "$a" in --head=*) head="${a#--head=}" ;; --repo=*) repo="${a#--repo=}" ;; --base=*) base="${a#--base=}" ;; --draft) draft=true ;; esac
+done
+[ -n "$head" ] && [ "$repo" = github.com/Owner/Repo ] || unexpected "$@"
+file="$STATE/prs/${head//\//_}"
+case "$1 $2" in
+  "pr list") if [ -e "$file" ]; then /bin/cat "$file"; else echo '[]'; fi ;;
+  "pr create")
+    /bin/mkdir -p "$STATE/prs"
+    echo '[{"url":"https://github.com/Owner/Repo/pull/7","state":"OPEN","isDraft":'"$draft"',"baseRefName":"'"$base"'"}]' > "$file"
+    echo "https://github.com/Owner/Repo/pull/7" ;;
+  *) unexpected "$@" ;;
+esac

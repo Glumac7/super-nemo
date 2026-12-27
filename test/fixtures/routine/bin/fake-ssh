@@ -1,0 +1,12 @@
+#!/bin/bash
+# Serves github.com repositories from <state>/ssh.
+STATE="$(cd "${0%/*}/../state" && pwd)" || exit 97
+for last; do :; done
+cd "$STATE/ssh" || exit 1
+quote="'"
+last="${last/$quote\//$quote}"   # the path of an ssh:// URL starts with a slash
+case "$last" in
+  "git-receive-pack "* | "git-upload-pack "*) exec sh -c "git ${last#git-}" ;;
+esac
+printf 'ssh: %s\n' "$*" >> "$STATE/unexpected"
+exit 97
