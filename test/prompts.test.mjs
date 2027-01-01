@@ -53,7 +53,7 @@ test("pressing Enter accepts the suggested setup and explicitly defaults eval co
   assert.match(shown, /Suggested setup/);
   assert.match(shown, /Main model +big - high/);
   assert.match(shown, /Cheap model +same as main/);
-  assert.match(shown, /Advisor +big - medium +watches the coder \(critical work: high\)/);
+  assert.match(shown, /Advisor +big - medium +watches the coder on critical work \(high\)/);
   assert.match(shown, /Final reviewer +same as reviewers/);
   assert.match(shown, /Auto-approve +on +runs every command without asking/);
   assert.doesNotMatch(shown, /modelRoles|@default|nemo-review/);

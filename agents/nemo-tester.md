@@ -1,6 +1,6 @@
 ---
 name: nemo-tester
-description: "SUPER-NEMO test author for NORMAL and CRITICAL work. Owns behavioral tests and necessary test fixtures, never production fixes or approval."
+description: "SUPER-NEMO test author for CRITICAL work. Owns behavioral tests and necessary test fixtures, never production fixes or approval."
 tools: read, grep, glob, find, lsp, ast_grep, ast_edit, edit, write, bash
 model: "@default"
 ---

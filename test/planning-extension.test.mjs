@@ -227,7 +227,7 @@ async function factory(t, { missing = false, failTool = false } = {}) {
   fs.mkdirSync(path.join(checkout, "extensions")); fs.mkdirSync(path.join(checkout, "lib"));
   fs.writeFileSync(path.join(checkout, "package.json"), '{"type":"module"}\n');
   fs.copyFileSync(path.join(ROOT, "extensions", "super-nemo.js"), path.join(checkout, "extensions", "super-nemo.js"));
-  fs.copyFileSync(path.join(ROOT, "lib", "gate.mjs"), path.join(checkout, "lib", "gate.mjs"));
+  for (const name of ["gate.mjs", "risk.mjs"]) fs.copyFileSync(path.join(ROOT, "lib", name), path.join(checkout, "lib", name));
   if (!missing) {
     for (const name of ["planning.mjs", "planning-extension.mjs"]) fs.copyFileSync(path.join(ROOT, "lib", name), path.join(checkout, "lib", name));
     fs.cpSync(path.join(ROOT, "skills", "nemo-planning"), path.join(checkout, "skills", "nemo-planning"), { recursive: true });

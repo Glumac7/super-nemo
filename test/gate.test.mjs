@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { findVerdict, missing, modeFromSpawns, policy, publishDir, publishes, register, repoRoot, required, subagentPublishes, score, securityNote, treeOf, writeTargets } from "../lib/gate.mjs";
+import { findVerdict, missing, modeFromSpawns, policy, publishDir, publishes, register, repoRoot, required, subagentPublishes, score, securityNote, treeOf, writesFiles, writeTargets } from "../lib/gate.mjs";
 import { REPO } from "./helpers.mjs";
 
 // The gate's git must not see this machine's git settings (push.default, push remotes, ...).
@@ -21,14 +21,95 @@ test("write targets include edit patch headers, ast_edit paths and write paths",
   assert.deepEqual(writeTargets("read", { path: "src/a.ts" }), []);
 });
 
-test("ownership: tester writes only tests/fixtures, implementers never write tests", () => {
+test("ownership: tester writes only tests/fixtures, nemo-implementer owns code and tests, the critical implementer never writes tests", () => {
   assert.ok(blocked("nemo-tester", "write", { path: "src/app.ts" }));
   assert.ok(!blocked("nemo-tester", "write", { path: "/tmp/target/test/app.test.ts" }));
   assert.ok(!blocked("nemo-tester", "write", { path: "test/fixtures/data.json" }));
-  assert.ok(blocked("nemo-implementer", "edit", { input: "[src/__tests__/a.test.ts#AB]" }));
-  assert.ok(blocked("nemo-implementer-critical", "write", { path: "tests/test_auth.py" }));
-  assert.ok(!blocked("nemo-implementer", "write", { path: "src/app.ts" }));
+  for (const p of ["src/__tests__/a.test.ts", "tests/test_auth.py", "pkg/x_test.go", "e2e/login.spec.ts"]) {
+    assert.ok(!blocked("nemo-implementer", "edit", { input: `[${p}#AB]` }), `NORMAL implementer: ${p}`);
+    assert.ok(blocked("nemo-implementer-critical", "edit", { input: `[${p}#AB]` }), `CRITICAL implementer: ${p}`);
+    assert.ok(blocked("nemo-implementer-critical", "write", { path: p }), `CRITICAL implementer: ${p}`);
+  }
+  assert.ok(blocked("nemo-implementer-critical", "ast_edit", { paths: ["src/app.ts", "test/app.test.ts"] }), "one test among several targets");
+  for (const agent of ["nemo-implementer", "nemo-implementer-critical"]) assert.ok(!blocked(agent, "write", { path: "src/app.ts" }), agent);
   assert.ok(!blocked("", "write", { path: "test/app.test.ts" }), "the orchestrator writes LIGHT tests");
+});
+
+// The edit tool's patch format. The header is put together here so that no line of this file is one itself.
+const openHeader = (p) => `${"@@"}:open ${p}`;
+const patchOf = (...files) => files.map((p) => [openHeader(p), `${"@@"}:find`, "old", `${"@@"}:rep`, "new"].join("\n")).join("\n");
+
+test("ownership holds for the edit tool's open-header patches, in every file section", () => {
+  for (const p of ["src/app.ts", "lib/a b.js", "[src/app.ts#AB12]"]) {
+    assert.ok(blocked("nemo-tester", "edit", { input: patchOf(p) }), `tester: ${p}`);
+    assert.ok(blocked("nemo-tester", "edit", { input: patchOf("test/a.test.ts", p) }), `tester, second section: ${p}`);
+    assert.ok(!blocked("nemo-implementer-critical", "edit", { input: patchOf(p) }), `critical implementer: ${p}`);
+  }
+  for (const p of ["test/a.test.ts", "src/__tests__/a.ts", "tests/test_auth.py"]) {
+    assert.ok(!blocked("nemo-tester", "edit", { input: patchOf(p) }), `tester: ${p}`);
+    assert.ok(blocked("nemo-implementer-critical", "edit", { input: patchOf(p) }), `critical implementer: ${p}`);
+    assert.ok(blocked("nemo-implementer-critical", "edit", { input: patchOf("src/app.ts", p) }), `critical implementer, second section: ${p}`);
+    assert.ok(!blocked("nemo-implementer", "edit", { input: patchOf("src/app.ts", p) }), `NORMAL implementer: ${p}`);
+  }
+  assert.ok(blocked("nemo-tester", "edit", { input: patchOf("src/app.ts").replaceAll("\n", "\r\n") }), "CRLF patch");
+  assert.ok(blocked("", "edit", { input: patchOf(".env") }), "secret files stay closed to everyone");
+  assert.deepEqual(writeTargets("edit", { input: patchOf("src/a.ts", "test/b.test.ts", "src/a.ts") }), ["src/a.ts", "test/b.test.ts"]);
+  assert.deepEqual(writeTargets("edit", { input: `${patchOf("test/a.test.ts")}\n\\${openHeader("src/b.ts")}` }), ["test/a.test.ts"], "an escaped header is text");
+});
+
+test("open headers the edit tool also accepts, with extra spaces or a quoted path, name the same file", () => {
+  for (const spelled of [(p) => `  ${p}`, (p) => `"${p}"`]) {
+    assert.deepEqual(writeTargets("edit", { input: patchOf(spelled("src/a.ts")) }), ["src/a.ts"], spelled("src/a.ts"));
+    assert.ok(blocked("nemo-implementer-critical", "edit", { input: patchOf(spelled("tests/helper.py")) }), spelled("tests/helper.py"));
+    assert.ok(!blocked("nemo-tester", "edit", { input: patchOf(spelled("tests/helper.py")) }), spelled("tests/helper.py"));
+    assert.ok(blocked("", "edit", { input: patchOf(spelled(".env")) }), spelled(".env"));
+  }
+});
+
+test("the new name of a moved file obeys ownership and the secret-file rule, in hashline and edits form", () => {
+  const moves = (from, to) => [{ input: `[${from}#AB12]\nMV ${to}` }, { input: `[${from}#AB12]\n  MV "${to}"  ` }, { input: `[lib/x.test.js#AB12]\n+x\n[${from}#AB12]\nMV ${to}` }, { path: from, edits: [{ op: "update", rename: to }] }, { path: from, edits: [{ op: "update" }, { rename: to }] }];
+  for (const input of moves("test/a.test.js", "lib/gate.mjs")) {
+    assert.ok(blocked("nemo-tester", "edit", input), `tester: ${JSON.stringify(input)}`);
+    assert.ok(writeTargets("edit", input).includes("lib/gate.mjs"), JSON.stringify(input));
+  }
+  for (const input of moves("test/a.test.js", "test/b.test.js")) assert.ok(!blocked("nemo-tester", "edit", input), `tester, test to test: ${JSON.stringify(input)}`);
+  for (const input of moves("src/a.js", "test/a.test.js")) assert.ok(blocked("nemo-implementer-critical", "edit", input), `critical implementer: ${JSON.stringify(input)}`);
+  for (const input of moves("config.txt", ".env")) assert.ok(blocked("", "edit", input), `secret file: ${JSON.stringify(input)}`);
+  assert.ok(!blocked("nemo-tester", "edit", { input: `${patchOf("test/a.test.js")}\nMV lib/gate.mjs` }), "MV is text in a patch without hashline headers");
+});
+
+test("the files an edit names are found in bounded time behind long runs of spaces, tabs or tags", () => {
+  const inputs = [" ", "\t", " \t"].flatMap((unit) => {
+    const run = unit.repeat(200_000 / unit.length);
+    return [openHeader(`a${run}x`), openHeader(`${run}x`), `*** Update File: a${run}x`, `*** Move to: a${run}x`, `[a#T]\nMV a${run}x`, `[a#T]\n${run}x`].map((input) => ({ input }));
+  });
+  for (const input of [...inputs, { path: `[${"#".repeat(200_000)}` }, { path: `[a${"#]".repeat(100_000)}x` }]) {
+    const start = performance.now();
+    writeTargets("edit", input);
+    const ms = Math.round(performance.now() - start);
+    assert.ok(ms < 2000, `${JSON.stringify(input).slice(0, 40)}: took ${ms} ms`);
+  }
+});
+
+test("an open-header edit starts a gate run, is judged by the real path and gets the security note", (t) => {
+  const { dir } = repo(t);
+  const omp = fakeOmp();
+  const runs = new Map();
+  register(omp.pi, { runs, impeccable: null });
+  const main = { cwd: dir, agent: { kind: "main", name: "main" } };
+  const edit = (input, ctx) => omp.emit("tool_call", { toolName: "edit", input: { input } }, ctx);
+  const tester = { cwd: dir, agent: { kind: "sub", id: "T", name: "nemo-tester" } };
+  assert.equal(edit(patchOf("test/../a.js"), tester)?.block, true, "a path that only passes through test/");
+  assert.equal(edit(patchOf(path.join(dir, "a.js")), tester)?.block, true, "an absolute path");
+  assert.equal(runs.size, 0, "a refused edit starts nothing");
+
+  const note = edit(`${patchOf("a.js")}\neval(input);`, main);
+  assert.notEqual(note?.block, true);
+  assert.match(note?.additionalContext ?? "", /this edit to a\.js adds `eval\(`/);
+  assert.deepEqual([...runs.keys()], [dir]);
+  fs.writeFileSync(path.join(dir, "a.js"), SMALL);
+  assert.match(omp.emit("session_stop", {}, main)?.reason ?? "", /nemo-quality: no verdict yet/);
+  assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: "git push -u origin work" } }, main)?.reason ?? "", /publication waits/);
 });
 
 test("read-only reviewers cannot change files through bash", () => {
@@ -39,6 +120,71 @@ test("read-only reviewers cannot change files through bash", () => {
     assert.ok(!blocked("nemo-performance", "bash", { command: cmd }), cmd);
   }
   assert.ok(!blocked("nemo-implementer", "bash", { command: "echo x > a.txt" }), "authors may write");
+});
+
+// Whether nemo-qa or nemo-performance is refused a command, with a repository below /tmp as the one under review.
+function shellRule(t) {
+  const repoDir = fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "sn-repo-"));
+  t.after(() => fs.rmSync(repoDir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: repoDir });
+  withEnv(t, "TMPDIR", "/var/folders/xx/T/");
+  const omp = fakeOmp();
+  register(omp.pi, { runs: new Map(), impeccable: null });
+  const refused = (command, agent = "nemo-qa") => omp.emit("tool_call", { toolName: "bash", input: { command } }, { cwd: repoDir, agent: { kind: "sub", id: agent, name: agent } })?.block === true;
+  return { repoDir, refused };
+}
+
+test("read-only reviewers are refused writes below temp too", (t) => {
+  const { repoDir, refused } = shellRule(t);
+  for (const cmd of [
+    "mkdir -p /tmp/w/x && cp -R src /tmp/w/x", `cp -R ${repoDir} /tmp/w`, "touch /private/tmp/w", "touch /var/folders/xx/w", "touch \"$TMPDIR/w\"", "echo x > \"/tmp/w\"",
+    "npm test > /tmp/w.log 2>&1", "npm test &> /tmp/w.log", "echo x | tee -a /tmp/w", "rm -rf /tmp/b", "ln -s /usr/lib /tmp/w", "rsync -a src/ /tmp/w/",
+  ]) for (const agent of ["nemo-qa", "nemo-performance"]) assert.ok(refused(cmd, agent), `${agent}: ${cmd}`);
+});
+
+test("a redirect of both streams and rsync are writes", (t) => {
+  const { refused } = shellRule(t);
+  for (const cmd of ["npm test &> out.log", "npm test &>out.log", "npm test &>> out.log", "rsync -a --delete src/ dist/"]) {
+    for (const agent of ["nemo-qa", "nemo-performance"]) assert.ok(refused(cmd, agent), `${agent}: ${cmd}`);
+  }
+  for (const cmd of ["npm test &> /dev/null", "npm test &>/dev/null", "npm test > /dev/null 2>&1"]) assert.ok(!refused(cmd), cmd);
+});
+
+test("whether a 400 KB command writes is found in bounded time", () => {
+  for (const unit of ["git ", "git -C ", "git -c a=b ", "git -C \"", "git --a=", "-C /tmp ", "&> ", "=>", "rsync"]) {
+    const start = performance.now();
+    assert.equal(writesFiles(`git ${unit.repeat(Math.ceil(400_000 / unit.length))}`), false, unit);
+    const ms = Math.round(performance.now() - start);
+    assert.ok(ms < 2000, `${unit}: took ${ms} ms`);
+  }
+});
+
+test("arrow functions and comparisons are not writes", (t) => {
+  const { refused } = shellRule(t);
+  for (const cmd of ["node -e \"[1].map(x => x + 1)\"", "node -e '[1].map(x=>x)'", "node -e 'process.exit(1 >= 0 ? 0 : 1)'"]) assert.ok(!refused(cmd), cmd);
+});
+
+test("read-only reviewers are refused every other write", (t) => {
+  const { repoDir, refused } = shellRule(t);
+  for (const cmd of [
+    // relative, outside temp, the temp root itself
+    "echo x > a.txt", "cd /tmp/w && echo x > f", "cp /tmp/w src/", "touch /etc/w", "touch /tmpfile", "rm -rf /tmp", "rm -rf /tmp/",
+    // not literal
+    "rm -rf /tmp/../etc/w", "rm -rf /tmp/*", "touch /tmp/{a,b}", "touch ~/w", "touch $OUT/w", "touch \"$OUT/w\"", "touch /tmp/$X", "touch \"$(mktemp -d)/w\"", "touch /tmp/`id`", "touch /tmp/a\\ b",
+    "TMPDIR=/etc touch $TMPDIR/w", "export TMPDIR=/etc; touch $TMPDIR/w",
+    // the repository, although it lies below temp
+    `echo x > ${repoDir}/a.js`, `rm -rf ${repoDir}`, `cp /tmp/w ${repoDir}/a.js`, `touch ${repoDir.replace(/^\/private/, "")}/a.js`,
+    // one bad write among good ones
+    "touch /tmp/w; rm a.js", "touch /tmp/w\nrm a.js", "touch /tmp/w && git add -A", "rm /tmp/w a.js", "echo x | tee /tmp/w a.js", "touch /tmp/w > a.js", "mv a.js /tmp/w", "bash -c 'rm a.js' > /tmp/w",
+    // options and commands that write elsewhere or are not on the list
+    "cp -t src /tmp/w", "rsync -a --remove-source-files src/ /tmp/w/", "ln a.js /tmp/w", "sed -i s/a/b/ /tmp/w", "npm install left-pad > /tmp/w", "echo x &> a.js", "echo x >| a.js",
+  ]) assert.ok(refused(cmd), cmd);
+});
+
+test("git writes with options before the subcommand are refused to read-only reviewers", (t) => {
+  const { refused } = shellRule(t);
+  for (const cmd of ["git -C /tmp/w commit -m x", "git -C . add -A", "git -c a.b=c commit -m x", "git --no-pager checkout main"]) assert.ok(refused(cmd), cmd);
+  for (const cmd of ["git -C /tmp/w log --oneline", "git -C . diff --stat", "git --no-pager show HEAD"]) assert.ok(!refused(cmd), cmd);
 });
 
 test("secrets are never read or written; example files are fine", () => {
@@ -56,6 +202,12 @@ test("risky edits get a security note, tests do not", () => {
   assert.match(securityNote("edit", { input: "[app.py#AB]\n+subprocess.run(cmd, shell=True)" }), /shell=True/);
   assert.equal(securityNote("write", { path: "src/a.js", content: "const x = 1" }), null);
   assert.equal(securityNote("write", { path: "test/a.test.js", content: "eval(x)" }), null);
+  for (const content of ["const m = RE.exec(line);", "const m = /a+/g.exec(line);", "while ((m = re.exec(s))) n++;", "namePattern.exec(s)"]) {
+    assert.equal(securityNote("write", { path: "src/a.js", content }), null, content);
+  }
+  for (const content of ["db.exec(sql)", "cp.exec(cmd)", "exec(cmd)", "const m = RE.exec(line); cp.exec(m[1])"]) {
+    assert.match(securityNote("write", { path: "src/a.js", content }) ?? "", /exec\(/, content);
+  }
 });
 
 test("risk floor follows the verify-gate scoring", () => {
@@ -74,11 +226,11 @@ test("missing gates by mode, receipts and code state", () => {
   assert.deepEqual(missing(run([], [{ agent: "nemo-quality", verdict: "FIX_REQUIRED", tree: "t0" }]), low, "t1").items, []);
   assert.deepEqual(missing(run([], []), low, "t1").items, ["nemo-quality: no verdict yet"]);
 
-  const normal = ["nemo-implementer", "nemo-tester"];
+  const normal = ["nemo-implementer", "reviewer"];
   const pass = (agent, tree = "t1") => ({ agent, verdict: "PASS", tree });
-  const all = [pass("nemo-quality", "t0"), pass("nemo-qa", "t0"), pass("nemo-final-review")];
-  assert.deepEqual(missing(run(normal, all), low, "t1").items, []);
-  assert.match(missing(run(normal, all), low, "t2").items.join(), /final-review: PASS was for an earlier code state/);
+  const all = [pass("nemo-quality", "t0"), pass("nemo-qa")];
+  assert.deepEqual(missing(run(normal, all), low, "t1"), { mode: "NORMAL", items: [] });
+  assert.match(missing(run(normal, all), low, "t2").items.join(), /every PASS was for an earlier code state/);
   assert.match(missing(run(normal, [...all, { agent: "nemo-qa", verdict: "FIX_REQUIRED", tree: "t1" }]), low, "t1").items.join(), /nemo-qa: last verdict FIX_REQUIRED/);
   assert.match(missing(run(normal, all), { ...low, errorHandling: true }, "t1").items.join(), /nemo-failures: no verdict/);
 
@@ -88,14 +240,18 @@ test("missing gates by mode, receipts and code state", () => {
   assert.ok(floor.items.some((i) => i.startsWith("nemo-security")));
 });
 
-test("nemo-architect is no longer a reviewer: quality and QA close a NORMAL gate, an architect spawn alone stays LIGHT", () => {
-  assert.deepEqual(required("LIGHT", false), { latest: ["nemo-quality"], current: [] });
-  assert.deepEqual(required("NORMAL", false), { latest: ["nemo-quality", "nemo-qa"], current: ["nemo-final-review"] });
-  assert.deepEqual(required("NORMAL", true).latest, ["nemo-quality", "nemo-qa", "nemo-failures"]);
-  assert.deepEqual(required("CRITICAL", false).latest, ["nemo-quality", "nemo-qa", "nemo-security", "nemo-performance"]);
-  assert.equal(modeFromSpawns(new Set(["nemo-architect"])), "LIGHT");
-  assert.equal(modeFromSpawns(new Set(["nemo-tester"])), "NORMAL");
-  assert.equal(modeFromSpawns(new Set(["nemo-implementer-critical"])), "CRITICAL");
+test("required reviewers per mode, and the mode each spawned agent implies", () => {
+  const needs = (mode, errorHandling) => Object.fromEntries(Object.entries(required(mode, errorHandling)).map(([kind, agents]) => [kind, [...agents].sort()]));
+  assert.deepEqual(needs("LIGHT", false), { latest: ["nemo-quality"], current: [], spawned: [] });
+  assert.deepEqual(needs("NORMAL", false), { latest: ["nemo-qa", "nemo-quality"], current: [], spawned: ["reviewer"] });
+  assert.deepEqual(needs("NORMAL", true).latest, ["nemo-failures", "nemo-qa", "nemo-quality"]);
+  assert.deepEqual(needs("CRITICAL", false), { latest: ["nemo-performance", "nemo-qa", "nemo-quality", "nemo-security"], current: ["nemo-final-review"], spawned: ["nemo-tester", "reviewer"] });
+  assert.deepEqual(needs("CRITICAL", true).latest, ["nemo-failures", "nemo-performance", "nemo-qa", "nemo-quality", "nemo-security"]);
+  for (const [mode, agents] of [
+    ["LIGHT", ["nemo-architect", "nemo-quality", "reviewer"]],
+    ["NORMAL", ["nemo-implementer", "nemo-tester", "nemo-qa", "nemo-final-review"]],
+    ["CRITICAL", ["nemo-implementer-critical", "nemo-security", "nemo-performance"]],
+  ]) for (const agent of agents) assert.equal(modeFromSpawns(new Set([agent])), mode, agent);
 });
 
 test("verdicts are found in structured payloads", () => {
@@ -140,6 +296,24 @@ test("the code fingerprint covers untracked files and survives a commit", (t) =>
   assert.equal(git("status", "--porcelain"), "", "fingerprinting leaves the real index alone");
 });
 
+test("the code fingerprint sees an edit of the same size made in the same second as the commit, also later", async (t) => {
+  const { dir, git } = repo(t);
+  const file = path.join(dir, "a.js");
+  const second = (f) => Math.floor(fs.statSync(f).mtimeMs / 1000);
+  let base;
+  for (let i = 0; i < 5; i++) {
+    await new Promise((r) => setTimeout(r, 1010 - (Date.now() % 1000)));   // start of a second, so commit and edit share it
+    fs.writeFileSync(file, `export const a = ${i};\n`);
+    git("commit", "-qam", "digit", "--allow-empty");
+    base = git("rev-parse", "HEAD^{tree}").trim();
+    fs.writeFileSync(file, "export const a = 6;\n");
+    if (second(file) === second(path.join(dir, ".git", "index"))) break;   // else a slow machine: try again
+  }
+  assert.notEqual(treeOf(dir), base, "at once");
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.notEqual(treeOf(dir), base, "a second later");
+});
+
 function yieldVerdict(omp, ctx, verdict, isError = false) {
   omp.emit("tool_call", { toolName: "yield", input: { data: { verdict, summary: "x" } } }, ctx);
   return omp.emit("tool_result", { toolName: "yield", isError }, ctx);
@@ -169,11 +343,16 @@ test("end to end: the stop gate blocks once per code state, receipts close it, p
 
   const first = omp.emit("session_stop", {}, main);
   assert.equal(first?.decision, "block");
-  assert.match(first.reason, /nemo-final-review: no verdict yet/);
+  assert.match(first.reason, /nemo-quality: no verdict yet/);
+  assert.match(first.reason, /nemo-qa: no verdict yet/);
+  assert.match(first.reason, /- reviewer: has not run/);
+  assert.doesNotMatch(first.reason, /final-review|performance|tester/, "NORMAL needs none of them");
   assert.equal(omp.emit("session_stop", {}, main), undefined, "told once about this code state");
   assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: "git push -u origin work" } }, main)?.reason ?? "", /publication waits/);
 
-  for (const a of ["nemo-quality", "nemo-qa", "nemo-final-review"]) yieldVerdict(omp, sub(a), "PASS");
+  for (const a of ["nemo-quality", "nemo-qa"]) yieldVerdict(omp, sub(a), "PASS");
+  assert.match(omp.emit("tool_call", { toolName: "bash", input: { command: "git push -u origin work" } }, main)?.reason ?? "", /\(NORMAL\):\n- reviewer: has not run$/);
+  omp.emit("before_subagent_spawn", { agent: "reviewer" }, main);
   assert.equal(omp.emit("tool_call", { toolName: "bash", input: { command: "git push -u origin work" } }, main), undefined);
 
   fs.appendFileSync(path.join(dir, "a.js"), "export const d = 4;\nexport const e = 5;\n");
@@ -449,13 +628,16 @@ function withOrigin(git, branch = "main") {
 
 const SPECIALISTS = ["nemo-quality", "nemo-qa"];
 const CRITICAL_SPECIALISTS = [...SPECIALISTS, "nemo-security", "nemo-performance"];
+// The agents that count as soon as they were started: an author, and those whose results the gate cannot read.
+const NORMAL_TEAM = ["nemo-implementer", "reviewer"];
+const CRITICAL_TEAM = ["nemo-implementer-critical", "nemo-tester", "reviewer"];
 const SMALL = "export const a = 1;\nexport const b = 2;\n";   // a small code change: LIGHT risk floor
 const PUSH = "git push -u origin work";
 
 test("spawns from a session outside any repository count for the worktree it already changes", async (t) => {
   const s = worktreeSession(t);
   s.write(s.main, "src/auth/session.js", "export const ttl = 60;\n");   // security-sensitive path: CRITICAL floor
-  const team = ["nemo-implementer-critical", "nemo-tester", ...CRITICAL_SPECIALISTS, "nemo-final-review"];
+  const team = [...CRITICAL_TEAM, ...CRITICAL_SPECIALISTS, "nemo-final-review"];
   s.spawn(...team);
   assert.deepEqual([...s.runs.values()].map((r) => [...r.spawned].sort()), [[...team].sort()]);
 
@@ -474,29 +656,29 @@ test("a worktree first changed after the spawns starts with the session's spawns
   const s = worktreeSession(t, runs);
   const implementer = fakeOmp();
   register(implementer.pi, { runs, impeccable: null });   // the spawned agent's own session shares the runs
-  s.omp.emit("before_subagent_spawn", { agent: "nemo-implementer" }, s.main);
+  for (const agent of NORMAL_TEAM) s.omp.emit("before_subagent_spawn", { agent }, s.main);
   assert.equal(runs.size, 0, "no repository is touched yet");
 
   const file = path.join(s.wt.dir, "a.js");
   implementer.emit("tool_call", { toolName: "write", input: { path: file } }, s.sub("nemo-implementer", s.wt.dir));
   fs.writeFileSync(file, SMALL);
-  assert.deepEqual([...runs.values()].map((r) => [...r.spawned]), [["nemo-implementer"]]);
+  assert.deepEqual([...runs.values()].map((r) => [...r.spawned]), [NORMAL_TEAM]);
 
   await s.review("PASS", "nemo-quality");
   const reason = s.stop()?.reason ?? "";
   assert.match(reason, /\(NORMAL\):/, "the implementer's spawn raised the mode above the LIGHT floor");
-  assert.match(reason, /nemo-final-review: no verdict yet/);
+  assert.match(reason, /nemo-qa: no verdict yet/);
   assert.doesNotMatch(reason, /risk floor/);
 
-  await s.review("PASS", "nemo-qa", "nemo-final-review");
+  await s.review("PASS", "nemo-qa");
   assert.equal(s.sh(PUSH), undefined);
 });
 
 test("a run reset after a passing state starts with no spawns or receipts", async (t) => {
   const s = worktreeSession(t);
-  s.spawn("nemo-implementer");
+  s.spawn(...NORMAL_TEAM);
   s.write(s.sub("nemo-implementer"), "a.js", SMALL);
-  await s.review("PASS", ...SPECIALISTS, "nemo-final-review");
+  await s.review("PASS", ...SPECIALISTS);
   assert.equal(s.sh(PUSH), undefined);
   const [run] = s.runs.values();
   assert.equal(run.spawned.size, 0, "old spawns do not carry into the next task");
@@ -506,10 +688,10 @@ test("a run reset after a passing state starts with no spawns or receipts", asyn
   const reason = s.stop()?.reason ?? "";
   assert.match(reason, /\(LIGHT\):/);
   assert.match(reason, /nemo-quality: no verdict yet/);
-  assert.doesNotMatch(reason, /final-review/);
+  assert.doesNotMatch(reason, /nemo-qa|final-review/);
 
   s.spawn("nemo-implementer");   // a later spawn still reaches the reset run
-  assert.match(s.sh(PUSH)?.reason ?? "", /\(NORMAL\):[\s\S]*nemo-final-review: no verdict yet/);
+  assert.match(s.sh(PUSH)?.reason ?? "", /\(NORMAL\):[\s\S]*nemo-qa: no verdict yet/);
 });
 
 test("a recorded spawn never lowers what the diff's risk requires", async (t) => {
@@ -517,23 +699,23 @@ test("a recorded spawn never lowers what the diff's risk requires", async (t) =>
   const other = repo(t);
   s.write(s.main, "src/auth/session.js", "export const ttl = 60;\n");
   s.write(s.main, "a.js", SMALL, other.dir);
-  s.spawn("explore", "nemo-implementer");
-  for (const run of s.runs.values()) assert.deepEqual([...run.spawned], ["nemo-implementer"], run.root);
+  s.spawn("explore", ...NORMAL_TEAM);
+  for (const run of s.runs.values()) assert.deepEqual([...run.spawned], NORMAL_TEAM, run.root);
 
   await s.review("PASS", ...SPECIALISTS, "nemo-final-review");
   const reason = s.sh(PUSH)?.reason ?? "";
   assert.match(reason, /publication waits/);
-  assert.match(reason, /risk floor: the diff needs CRITICAL \(security-sensitive paths\), but the run used NORMAL/);
+  assert.match(reason, /risk floor: the diff needs CRITICAL \(security-sensitive paths: src\/auth\/session\.js\), but the run used NORMAL/);
   assert.match(reason, /nemo-security: no verdict yet/);
   assert.doesNotMatch(reason, new RegExp(path.basename(other.dir)), "the small change elsewhere passed at NORMAL");
 });
 
 test("a final HUMAN_REVIEW_REQUIRED counts only for the final review and only on the current code state", () => {
   assert.equal(findVerdict({ data: { verdict: "HUMAN_REVIEW_REQUIRED" } }), "HUMAN_REVIEW_REQUIRED");
-  const run = (receipts) => ({ spawned: new Set(["nemo-implementer"]), receipts });
+  const run = (receipts) => ({ spawned: new Set(CRITICAL_TEAM), receipts });
   const low = { floor: "LIGHT", reasons: [], errorHandling: false };
-  const r = (agent, verdict, tree = "t1") => ({ agent, verdict, tree });
-  const specialists = SPECIALISTS.map((a) => r(a, "PASS", "t0"));
+  const r = (agent, verdict, tree = "t1") => ({ agent, verdict, tree, mode: "CRITICAL" });
+  const specialists = CRITICAL_SPECIALISTS.map((a) => r(a, "PASS", "t0"));
   const human = (tree) => r("nemo-final-review", "HUMAN_REVIEW_REQUIRED", tree);
 
   assert.deepEqual(missing(run([...specialists, human("t1")]), low, "t1").items, []);
@@ -543,17 +725,18 @@ test("a final HUMAN_REVIEW_REQUIRED counts only for the final review and only on
   assert.deepEqual(missing(run([...specialists, r("nemo-qa", "HUMAN_REVIEW_REQUIRED"), human("t1")]), low, "t1").items, ["nemo-qa: last verdict HUMAN_REVIEW_REQUIRED"]);
 });
 
-test("end to end: a final HUMAN_REVIEW_REQUIRED on the current code state clears an older FIX_REQUIRED", async (t) => {
+test("end to end: in CRITICAL a final HUMAN_REVIEW_REQUIRED on the current code state clears an older FIX_REQUIRED", async (t) => {
   const s = worktreeSession(t);
-  s.spawn("nemo-implementer");
-  s.write(s.sub("nemo-implementer"), "a.js", SMALL);
-  await s.review("PASS", ...SPECIALISTS);
+  const author = s.sub("nemo-implementer-critical");
+  s.spawn(...CRITICAL_TEAM);
+  s.write(author, "a.js", SMALL);
+  await s.review("PASS", ...CRITICAL_SPECIALISTS);
   await s.review("FIX_REQUIRED", "nemo-final-review");
   assert.match(s.sh(PUSH)?.reason ?? "", /nemo-final-review: last verdict FIX_REQUIRED/);
 
-  s.write(s.sub("nemo-implementer"), "a.js", `${SMALL}export const c = 3;\n`);
+  s.write(author, "a.js", `${SMALL}export const c = 3;\n`);
   await s.review("HUMAN_REVIEW_REQUIRED", "nemo-final-review");
-  s.write(s.sub("nemo-implementer"), "a.js", `${SMALL}export const c = 4;\n`);
+  s.write(author, "a.js", `${SMALL}export const c = 4;\n`);
   assert.match(s.sh(PUSH)?.reason ?? "", /nemo-final-review: HUMAN_REVIEW_REQUIRED was for an earlier code state/);
 
   await s.review("HUMAN_REVIEW_REQUIRED", "nemo-final-review");
@@ -563,7 +746,7 @@ test("end to end: a final HUMAN_REVIEW_REQUIRED on the current code state clears
 
 test("end to end: a specialist's HUMAN_REVIEW_REQUIRED is not a PASS and does not limit publication", async (t) => {
   const s = worktreeSession(t);
-  s.spawn("nemo-implementer");
+  s.spawn(...NORMAL_TEAM);
   s.write(s.sub("nemo-implementer"), "a.js", SMALL);
   await s.review("PASS", "nemo-quality", "nemo-final-review");
   await s.review("HUMAN_REVIEW_REQUIRED", "nemo-qa");
@@ -574,12 +757,460 @@ test("end to end: a specialist's HUMAN_REVIEW_REQUIRED is not a PASS and does no
   assert.equal(s.sh("gh pr create --title x"), undefined, "only the final review limits publication to a draft");
 });
 
+// ---------------------------------------------------------------- the lean NORMAL and CRITICAL gates
+
+const LOW = { floor: "LIGHT", reasons: [], errorHandling: false };
+const verdictOf = (agent, verdict = "PASS", tree = "t1", mode = "CRITICAL") => ({ agent, verdict, tree, mode });
+const itemsOf = (spawned, receipts, risk = LOW, tree = "t1") => missing({ spawned: new Set(spawned), receipts }, risk, tree).items;
+
+async function normalRun(t) {
+  const s = worktreeSession(t);
+  s.spawn(...NORMAL_TEAM);
+  s.write(s.sub("nemo-implementer"), "a.js", SMALL);
+  let n = 2;
+  const edit = () => s.write(s.sub("nemo-implementer"), "a.js", `${SMALL}export const c = ${++n};\n`);
+  return { ...s, edit };
+}
+
+test("NORMAL: PASS verdicts that are all for an older tree block; one current PASS from a required reviewer clears", async (t) => {
+  for (const again of SPECIALISTS) {
+    const s = await normalRun(t);
+    await s.review("PASS", ...SPECIALISTS);
+    s.edit();
+    assert.match(s.sh(PUSH)?.reason ?? "", /\(NORMAL\):\n- every PASS was for an earlier code state; re-run one of nemo-quality, nemo-qa/);
+    assert.equal(s.stop()?.decision, "block");
+    await s.review("PASS", "nemo-failures", "nemo-final-review");
+    assert.match(s.sh(PUSH)?.reason ?? "", /every PASS was for an earlier code state/, "a reviewer NORMAL does not require is no substitute");
+    await s.review("PASS", again);
+    assert.equal(s.sh(PUSH), undefined, again);
+  }
+});
+
+test("NORMAL: a stale tree is blocked per reviewer verdict, and changed error handling adds nemo-failures", () => {
+  const errors = { ...LOW, errorHandling: true };
+  const old = SPECIALISTS.map((a) => verdictOf(a, "PASS", "t0"));
+  assert.deepEqual(itemsOf(NORMAL_TEAM, [verdictOf("nemo-qa"), verdictOf("nemo-quality", "FIX_REQUIRED", "t0")]), ["nemo-quality: last verdict FIX_REQUIRED"]);
+  assert.deepEqual(itemsOf(NORMAL_TEAM, old, errors), ["nemo-failures: no verdict yet"]);
+  assert.deepEqual(itemsOf(NORMAL_TEAM, [...old, verdictOf("nemo-failures")], errors), []);
+  assert.equal(itemsOf(NORMAL_TEAM, [...old, verdictOf("nemo-failures", "PASS", "t0")], errors).length, 1);
+  assert.deepEqual(itemsOf(["reviewer"], SPECIALISTS.map((a) => verdictOf(a)), { ...LOW, floor: "NORMAL", reasons: ["r"] }).filter((i) => !i.startsWith("risk floor")), []);
+});
+
+test("an optional reviewer that ran blocks with FIX_REQUIRED in NORMAL and CRITICAL until its latest verdict is PASS", async (t) => {
+  const critical = [...CRITICAL_SPECIALISTS, "nemo-final-review"].map((a) => verdictOf(a));
+  for (const a of ["nemo-final-review", "nemo-failures"]) {
+    const s = await normalRun(t);
+    await s.review("PASS", ...SPECIALISTS);
+    await s.review("FIX_REQUIRED", a);
+    assert.match(s.sh(PUSH)?.reason ?? "", new RegExp(`${a}: last verdict FIX_REQUIRED`), a);
+    await s.review("PASS", a);
+    assert.equal(s.sh(PUSH), undefined, a);
+  }
+  assert.deepEqual(itemsOf(CRITICAL_TEAM, [...critical, verdictOf("nemo-failures", "FIX_REQUIRED", "t0")]), ["nemo-failures: last verdict FIX_REQUIRED"]);
+  assert.deepEqual(itemsOf(CRITICAL_TEAM, [...critical, verdictOf("nemo-failures", "FIX_REQUIRED"), verdictOf("nemo-failures")]), []);
+});
+
+// The task call's result: one entry per subagent. Without an id the gate cannot match it to the session that yielded.
+const taskResult = (s, ...results) => s.omp.emit("tool_result", { toolName: "task", details: { results: results.map(([agent, verdict, id]) => ({ id, agent, structuredOutput: { data: { verdict } } })) } }, s.main);
+
+test("a task result that arrives after a later edit does not refresh the verdict its reviewer already yielded", async (t) => {
+  const s = await normalRun(t);
+  await s.review("PASS", ...SPECIALISTS);
+  s.edit();
+  await taskResult(s, ...SPECIALISTS.map((a) => [a, "PASS"]));
+  assert.match(s.sh(PUSH)?.reason ?? "", /every PASS was for an earlier code state/);
+  await s.review("PASS", "nemo-qa");
+  await taskResult(s, ["nemo-qa", "PASS"]);
+  assert.equal(s.sh(PUSH), undefined, "a real re-review counts");
+});
+
+test("a late task result with an old FIX_REQUIRED does not undo the reviewer's newer PASS", async (t) => {
+  const s = await normalRun(t);
+  await s.review("PASS", "nemo-quality");
+  await s.review("FIX_REQUIRED", "nemo-qa");
+  s.edit();
+  await s.review("PASS", "nemo-qa");
+  await taskResult(s, ["nemo-qa", "FIX_REQUIRED"], ["nemo-qa", "PASS"]);
+  assert.equal(s.sh(PUSH), undefined);
+});
+
+test("a verdict that only the task result delivers counts, also when another reviewer of that kind yielded the same one before", async (t) => {
+  for (const id of ["Q2", null]) {
+    const s = await normalRun(t);
+    await s.review("FIX_REQUIRED", "nemo-quality");
+    await s.review("PASS", ...SPECIALISTS);
+    await taskResult(s, ["nemo-quality", "FIX_REQUIRED", id]);
+    assert.match(s.sh(PUSH)?.reason ?? "", /nemo-quality: last verdict FIX_REQUIRED/, `subagent id ${id}`);
+  }
+});
+
+// Verdicts yielded while git cannot read the repository: each reviewer is told so.
+async function unreadable(s, verdict, ...agents) {
+  const index = path.join(s.wt.dir, ".git", "index");
+  fs.renameSync(index, `${index}.kept`);
+  fs.mkdirSync(index);   // git and the gate both fail on it, also as root
+  const out = [];
+  for (const a of agents) out.push(await yieldVerdict(s.omp, s.sub(a), verdict));
+  fs.rmdirSync(index);
+  fs.renameSync(`${index}.kept`, index);
+  for (const o of out) assert.match(o?.additionalContext ?? "", /could not tell which code state .* covers/);
+}
+
+test("the orchestrator learns once, from the task result, that a verdict could not be tied to a code state", async (t) => {
+  for (const id of ["nemo-qa", undefined]) {   // with and without the subagent's id in the task result
+    const s = await normalRun(t);
+    await unreadable(s, "PASS", "nemo-qa");
+    await s.review("PASS", "nemo-quality");
+    const first = await taskResult(s, ["nemo-quality", "PASS", "nemo-quality"], ["nemo-qa", "PASS", id]);
+    assert.equal(first?.additionalContext.match(/could not tell which code state nemo-qa's PASS covers/g)?.length, 1, `id ${id}`);
+    assert.doesNotMatch(first.additionalContext, /nemo-quality's/);
+    assert.equal(await taskResult(s, ["nemo-qa", "PASS", id]), undefined, `id ${id}: said once`);
+  }
+  const fine = await normalRun(t);
+  await fine.review("PASS", "nemo-qa");
+  assert.equal(await taskResult(fine, ["nemo-qa", "PASS", "nemo-qa"]), undefined, "nothing went wrong");
+});
+
+test("a verdict whose code state cannot be read still counts, but its PASS never as a review of the current code", async (t) => {
+  const s = await normalRun(t);
+  await s.review("PASS", ...SPECIALISTS);
+  await unreadable(s, "FIX_REQUIRED", "nemo-qa");
+  assert.match(s.sh(PUSH)?.reason ?? "", /nemo-qa: last verdict FIX_REQUIRED/);
+  await unreadable(s, "PASS", ...SPECIALISTS);
+  assert.match(s.sh(PUSH)?.reason ?? "", /every PASS was for an earlier code state/);
+  await s.review("PASS", "nemo-quality");
+  assert.equal(s.sh(PUSH), undefined, "one review of the current code");
+
+  const human = await normalRun(t);
+  await human.review("PASS", ...SPECIALISTS);
+  await unreadable(human, "HUMAN_REVIEW_REQUIRED", "nemo-final-review");
+  assert.match(human.sh("gh pr merge")?.reason ?? "", DRAFT_ONLY, "an unreadable state does not lift the human review");
+});
+
+test("a PASS on the unchanged base, like a plan review, does not satisfy a required review of the change", async (t) => {
+  for (const [mode, spawns, others] of [["LIGHT", [], []], ["NORMAL", NORMAL_TEAM, ["nemo-qa"]]]) {
+    const s = worktreeSession(t);
+    s.omp.emit("tool_call", { toolName: "write", input: { path: path.join(s.wt.dir, "a.js") } }, s.main);   // the run starts here
+    s.spawn(...spawns);
+    await s.review("PASS", "nemo-quality");
+    s.write(s.main, "a.js", SMALL);
+    await s.review("PASS", ...others);
+    assert.match(s.sh(PUSH)?.reason ?? "", new RegExp(`\\(${mode}\\):\n- nemo-quality: no verdict yet$`), mode);
+    await s.review("PASS", "nemo-quality");
+    assert.equal(s.sh(PUSH), undefined, mode);
+  }
+  const all = [...CRITICAL_SPECIALISTS, "nemo-final-review"];
+  const run = { base: "t0", spawned: new Set(CRITICAL_TEAM), receipts: all.map((a) => verdictOf(a, "PASS", "t0")) };
+  assert.deepEqual(missing(run, LOW, "t1").items, all.map((a) => `${a}: no verdict yet`));
+  run.receipts = [...all.map((a) => verdictOf(a)), verdictOf("nemo-failures", "FIX_REQUIRED", "t0")];
+  assert.deepEqual(missing(run, LOW, "t1").items, ["nemo-failures: last verdict FIX_REQUIRED"], "an open finding about the plan still counts");
+});
+
+test("NORMAL needs the native reviewer to have run, CRITICAL nemo-tester too, also when only the diff made it CRITICAL", () => {
+  const receipts = [...CRITICAL_SPECIALISTS, "nemo-final-review"].map((a) => verdictOf(a));
+  const reviewer = "reviewer: has not run";
+  const tester = "nemo-tester: has not run";
+  const critical = { ...LOW, floor: "CRITICAL", reasons: ["r"] };
+  assert.deepEqual(itemsOf(["nemo-implementer"], receipts), [reviewer]);
+  assert.deepEqual(itemsOf(NORMAL_TEAM, receipts), []);
+  assert.deepEqual(itemsOf(["nemo-implementer-critical"], receipts).sort(), [tester, reviewer]);
+  assert.deepEqual(itemsOf(["nemo-implementer-critical", "reviewer"], receipts), [tester]);
+  assert.deepEqual(itemsOf(["nemo-implementer-critical", "nemo-tester"], receipts), [reviewer]);
+  assert.deepEqual(itemsOf(["nemo-implementer"], receipts, critical).filter((i) => !i.startsWith("risk floor")).sort(), [tester, reviewer]);
+  assert.deepEqual(itemsOf([], [verdictOf("nemo-quality")]), [], "LIGHT needs neither");
+});
+
+test("the native reviewer starts no run and raises no mode, but counts for runs that exist and runs that come later", async (t) => {
+  const alone = worktreeSession(t, new Map(), { inCheckout: true });
+  alone.spawn("reviewer");
+  assert.equal(alone.runs.size, 0, "a review outside SUPER-NEMO, in a repository");
+  assert.equal(alone.stop(), undefined);
+  alone.write(alone.main, "a.js", SMALL);
+  assert.deepEqual([...alone.runs.values()].map((r) => [...r.spawned]), [["reviewer"]], "a run that starts later");
+  await alone.review("PASS", "nemo-quality");
+  assert.equal(alone.sh("git push -u origin feature"), undefined, "the change stays LIGHT");
+
+  const existing = worktreeSession(t);
+  existing.spawn("nemo-implementer");
+  existing.write(existing.sub("nemo-implementer"), "a.js", SMALL);
+  await existing.review("PASS", ...SPECIALISTS);
+  assert.match(existing.sh(PUSH)?.reason ?? "", /\(NORMAL\):\n- reviewer: has not run$/);
+  existing.omp.emit("before_subagent_spawn", { agent: { name: "Reviewer" } }, existing.main);
+  assert.equal(existing.sh(PUSH), undefined, "a run that exists, whatever the case of the name");
+});
+
+test("each NORMAL task needs its own native reviewer", async (t) => {
+  const s = await normalRun(t);
+  await s.review("PASS", ...SPECIALISTS);
+  assert.equal(s.sh(PUSH), undefined, "the first task passes");
+  s.spawn("nemo-implementer");
+  s.edit();
+  await s.review("PASS", ...SPECIALISTS);
+  assert.match(s.sh(PUSH)?.reason ?? "", /\(NORMAL\):\n- reviewer: has not run$/, "the first task's reviewer does not count");
+  s.spawn("reviewer");
+  assert.equal(s.sh(PUSH), undefined);
+});
+
+test("starting nemo-performance makes the run CRITICAL, and its FIX_REQUIRED is not ignored", async (t) => {
+  const s = await normalRun(t);
+  s.spawn("nemo-performance");
+  await s.review("PASS", ...SPECIALISTS);
+  const reason = s.sh(PUSH)?.reason ?? "";
+  for (const item of [/\(CRITICAL\):/, /nemo-performance: no verdict yet/, /nemo-security: no verdict yet/, /nemo-final-review: no verdict yet/, /nemo-tester: has not run/]) assert.match(reason, item);
+  s.spawn("nemo-tester");
+  await s.review("PASS", "nemo-security", "nemo-final-review");
+  await s.review("FIX_REQUIRED", "nemo-performance");
+  assert.match(s.sh(PUSH)?.reason ?? "", /\(CRITICAL\):\n- nemo-performance: last verdict FIX_REQUIRED$/);
+  await s.review("PASS", "nemo-performance");
+  assert.equal(s.sh(PUSH), undefined);
+});
+
+// ---------------------------------------------------------------- reviewers sent below the diff's risk
+
+// The orchestrator's `task` call with these agents.
+const dispatch = (s, ...agents) => s.omp.emit("tool_call", { toolName: "task", input: { tasks: agents.map((agent) => ({ agent, task: "x" })) } }, s.main);
+const SENSITIVE = "export const ttl = 60;\n";
+const NORMAL_DIFF = Array.from({ length: 60 }, (_, i) => `export const v${i} = ${i};\n`).join("");
+
+test("reviewers for a CRITICAL diff in a NORMAL run are refused once per code state", async (t) => {
+  const s = await normalRun(t);
+  const change = (ttl) => s.write(s.sub("nemo-implementer"), "src/auth/session.js", `export const ttl = ${ttl};\n`);
+  change(60);
+  const first = dispatch(s, ...SPECIALISTS);
+  assert.equal(first?.block, true);
+  assert.match(first.reason, /needs CRITICAL \(security-sensitive paths: src\/auth\/session\.js\), but this run is NORMAL/);
+  assert.match(first.reason, /skill:\/\/super-nemo\/critical\.md/);
+  assert.equal(dispatch(s, ...SPECIALISTS), undefined, "the identical call passes");
+  change(61);
+  assert.equal(dispatch(s, "nemo-qa")?.block, true, "a new code state is news");
+  assert.equal(dispatch(s, "nemo-qa"), undefined);
+  assert.match(s.sh(PUSH)?.reason ?? "", /risk floor: the diff needs CRITICAL/, "passing the call lifts no gate");
+});
+
+test("a reviewer for a NORMAL diff in a LIGHT run is refused once, naming the reviewers to add", (t) => {
+  // The agents a refusal asks to add to the batch.
+  const added = (reason) => /dispatch the batch again with (.+?) added\./.exec(reason)?.[1].split(/ and |, /).sort();
+  for (const [content, add] of [[NORMAL_DIFF, ["nemo-qa", "reviewer"]], [`${NORMAL_DIFF}try { run(); } catch (e) { report(e); }\n`, ["nemo-failures", "nemo-qa", "reviewer"]]]) {
+    for (const send of [(s) => dispatch(s, "nemo-quality"), (s) => s.omp.emit("tool_call", { toolName: "task", input: { agent: "nemo-quality", task: "x" } }, s.main)]) {
+      const s = worktreeSession(t);
+      s.write(s.main, "a.js", content);
+      const first = send(s);
+      assert.equal(first?.block, true, add.join());
+      assert.match(first.reason, /needs NORMAL \(.*\), but this run is LIGHT/);
+      assert.deepEqual(added(first.reason), add, first.reason);
+      assert.equal(send(s), undefined, "the identical call passes");
+    }
+  }
+  const s = worktreeSession(t);
+  s.write(s.main, "a.js", NORMAL_DIFF);
+  assert.deepEqual(added(dispatch(s, "nemo-quality", "reviewer")?.reason), ["nemo-qa"], "reviewer is in the call");
+  const ran = worktreeSession(t);
+  ran.write(ran.main, "a.js", NORMAL_DIFF);
+  ran.spawn("reviewer");
+  assert.deepEqual(added(dispatch(ran, "nemo-quality")?.reason), ["nemo-qa"], "reviewer has run");
+});
+
+test("the batch the diff needs passes at once, and a refused call does not count as a dispatch", async (t) => {
+  const light = worktreeSession(t);
+  light.write(light.main, "a.js", SMALL);
+  assert.equal(dispatch(light, "nemo-quality"), undefined, "LIGHT");
+
+  const normal = worktreeSession(t);
+  normal.write(normal.main, "a.js", NORMAL_DIFF);
+  assert.equal(dispatch(normal, ...SPECIALISTS), undefined, "NORMAL without an implementer agent");
+
+  const critical = worktreeSession(t);
+  critical.spawn("nemo-implementer-critical", "nemo-tester");
+  critical.write(critical.sub("nemo-implementer-critical"), "src/auth/session.js", SENSITIVE);
+  assert.equal(dispatch(critical, ...CRITICAL_SPECIALISTS), undefined, "CRITICAL");
+
+  const refused = worktreeSession(t);
+  refused.write(refused.main, "src/auth/session.js", SENSITIVE);
+  assert.equal(dispatch(refused, ...SPECIALISTS)?.block, true);
+  assert.match(refused.stop()?.reason ?? "", /but the run used LIGHT/, "nobody was spawned");
+});
+
+test("a task call is never refused for its risk without a changed diff, without reviewers, from a subagent or when git fails", (t) => {
+  const start = (file, content) => {
+    const s = worktreeSession(t);
+    s.omp.emit("tool_call", { toolName: "write", input: { path: path.join(s.wt.dir, file) } }, s.main);   // the run starts here
+    if (content) s.write(s.main, file, content);
+    return s;
+  };
+  assert.equal(dispatch(worktreeSession(t), "nemo-quality"), undefined, "no run yet");
+  assert.equal(dispatch(start("src/auth/session.js"), "nemo-quality", "nemo-security"), undefined, "a plan review: nothing changed yet");
+  assert.equal(dispatch(start("docs/auth.md", "login\n".repeat(500)), "nemo-quality"), undefined, "docs only");
+
+  const s = start("src/auth/session.js", SENSITIVE);
+  for (const agents of [["nemo-implementer"], ["nemo-implementer-critical"], ["nemo-tester"], ["explore", "reviewer"], []]) assert.equal(dispatch(s, ...agents), undefined, `no gated reviewer: ${agents}`);
+  assert.equal(s.omp.emit("tool_call", { toolName: "task", input: { tasks: [{ agent: "nemo-quality" }] } }, s.sub("nemo-implementer", s.wt.dir)), undefined, "from a subagent");
+  const PATH = process.env.PATH;
+  const bin = scratch(t, "sn-fakegit-");
+  fs.writeFileSync(path.join(bin, "git"), "#!/bin/sh\necho 'fatal: simulated failure' >&2\nexit 2\n", { mode: 0o755 });
+  try {
+    process.env.PATH = `${bin}${path.delimiter}${PATH}`;
+    assert.notEqual(dispatch(s, "nemo-quality")?.block, true, "git fails");
+  } finally {
+    process.env.PATH = PATH;
+  }
+  assert.equal(dispatch(s, "nemo-quality")?.block, true, "control: none of these used up the one refusal");
+});
+
+test("a second CRITICAL task in the session needs its own nemo-tester and reviewer, in the same repository or another one", async (t) => {
+  const all = [...CRITICAL_SPECIALISTS, "nemo-final-review"];
+  const missingBoth = /\(CRITICAL\):\n(?=[\s\S]*- nemo-tester: has not run)(?=[\s\S]*- reviewer: has not run)- .*\n- .*$/;
+  const s = worktreeSession(t);
+  s.spawn(...CRITICAL_TEAM);
+  s.write(s.sub("nemo-implementer-critical"), "a.js", SMALL);
+  await s.review("PASS", ...all);
+  assert.equal(s.sh(PUSH), undefined, "the first task passes");
+
+  s.spawn("nemo-implementer-critical");
+  s.write(s.sub("nemo-implementer-critical"), "a.js", `${SMALL}export const c = 3;\n`);
+  await s.review("PASS", ...all);
+  assert.match(s.sh(PUSH)?.reason ?? "", missingBoth, "the first task's tester and reviewer do not count");
+  s.spawn("nemo-tester", "reviewer");
+  assert.equal(s.sh(PUSH), undefined, "its own do");
+
+  const other = repo(t);
+  s.write(s.main, "src/auth/session.js", "export const ttl = 60;\n", other.dir);
+  s.spawn("nemo-implementer-critical");
+  await s.review("PASS", ...all);
+  assert.match(s.sh(PUSH, other.dir)?.reason ?? "", missingBoth, "a repository first touched afterwards");
+  s.spawn("nemo-tester", "reviewer");
+  assert.equal(s.sh(PUSH, other.dir), undefined);
+});
+
+test("a late final-review task result does not carry a CRITICAL verdict over to newer code", async (t) => {
+  const s = worktreeSession(t);
+  s.spawn(...CRITICAL_TEAM);
+  s.write(s.sub("nemo-implementer-critical"), "a.js", SMALL);
+  await s.review("PASS", ...CRITICAL_SPECIALISTS, "nemo-final-review");
+  s.write(s.sub("nemo-implementer-critical"), "a.js", `${SMALL}export const c = 3;\n`);
+  await taskResult(s, ["nemo-final-review", "PASS"]);
+  assert.match(s.sh(PUSH)?.reason ?? "", /nemo-final-review: PASS was for an earlier code state/);
+});
+
+test("FIX_REQUIRED, PASS, FIX_REQUIRED on the same tree blocks: the latest verdict wins, not the first of its kind", async (t) => {
+  const s = await normalRun(t);
+  await s.review("PASS", "nemo-quality");
+  for (const v of ["FIX_REQUIRED", "PASS", "FIX_REQUIRED"]) await s.review(v, "nemo-qa");
+  assert.match(s.sh(PUSH)?.reason ?? "", /nemo-qa: last verdict FIX_REQUIRED/);
+  await s.review("PASS", "nemo-qa");
+  assert.equal(s.sh(PUSH), undefined);
+});
+
+test("CRITICAL needs quality, QA, security, performance and a final review of the current code", () => {
+  const all = [...CRITICAL_SPECIALISTS, "nemo-final-review"];
+  const spawned = CRITICAL_TEAM;
+  assert.deepEqual(itemsOf(spawned, all.map((a) => verdictOf(a))), []);
+  assert.deepEqual(itemsOf(spawned, all.map((a) => verdictOf(a, "PASS", a === "nemo-final-review" ? "t1" : "t0"))), [], "specialists may be older");
+  for (const a of all) {
+    const others = all.filter((x) => x !== a).map((x) => verdictOf(x));
+    assert.deepEqual(itemsOf(spawned, others), [`${a}: no verdict yet`]);
+    assert.deepEqual(itemsOf(spawned, [...others, verdictOf(a, "FIX_REQUIRED")]), [`${a}: last verdict FIX_REQUIRED`]);
+  }
+  assert.deepEqual(itemsOf(spawned, all.map((a) => verdictOf(a, "PASS", a === "nemo-final-review" ? "t0" : "t1"))),
+    ["nemo-final-review: PASS was for an earlier code state; review the current one"]);
+});
+
+// The items a refused push lists, without the repository line.
+const openItems = (s) => (s.sh(PUSH)?.reason ?? "").split("\n- ").slice(1);
+const LOWER_MODE = (a) => `${a}: its PASS was given under the rules of a lower mode; re-run it as a CRITICAL review`;
+const NOT_IN_NORMAL = ["nemo-security", "nemo-performance", "nemo-final-review"];
+
+test("end to end: quality and QA that passed under NORMAL rules must run again once the run is CRITICAL", async (t) => {
+  for (const [first, second] of [SPECIALISTS, [...SPECIALISTS].reverse()]) {
+    const s = await normalRun(t);
+    await s.review("PASS", ...SPECIALISTS);
+    s.write(s.sub("nemo-implementer"), "src/accesstoken.js", "export const ttl = 60;\n");
+    s.spawn("nemo-tester", ...NOT_IN_NORMAL);
+    await s.review("PASS", ...NOT_IN_NORMAL);
+    assert.deepEqual(openItems(s), SPECIALISTS.map(LOWER_MODE), "every agent that had not run has passed");
+    s.spawn(first);
+    await s.review("PASS", first);
+    assert.deepEqual(openItems(s), [LOWER_MODE(second)]);
+    s.spawn(second);
+    await s.review("PASS", second);
+    assert.equal(s.sh(PUSH), undefined);
+  }
+});
+
+test("a FIX_REQUIRED from NORMAL still blocks in CRITICAL until that reviewer passes there", async (t) => {
+  for (const a of SPECIALISTS) {
+    const s = await normalRun(t);
+    await s.review("FIX_REQUIRED", a);
+    s.spawn("nemo-implementer-critical", "nemo-tester");
+    await s.review("PASS", ...CRITICAL_SPECIALISTS.filter((x) => x !== a), "nemo-final-review");
+    assert.deepEqual(openItems(s), [`${a}: last verdict FIX_REQUIRED`]);
+    await s.review("PASS", a);
+    assert.equal(s.sh(PUSH), undefined, a);
+  }
+});
+
+test("a task result that arrives after the run became CRITICAL keeps the mode its reviewer yielded in", async (t) => {
+  for (const withId of [true, false]) {
+    const s = await normalRun(t);
+    await s.review("PASS", ...SPECIALISTS);
+    s.spawn("nemo-implementer-critical", "nemo-tester");
+    await s.review("PASS", ...NOT_IN_NORMAL);
+    const late = () => taskResult(s, ...SPECIALISTS.map((a) => [a, "PASS", withId ? a : undefined]));
+    await late();
+    assert.deepEqual(openItems(s), SPECIALISTS.map(LOWER_MODE), `id: ${withId}`);
+    await s.review("PASS", ...SPECIALISTS);
+    await late();
+    assert.equal(s.sh(PUSH), undefined, `id: ${withId}, after the CRITICAL reviews`);
+  }
+});
+
+test("quality and QA started in NORMAL and still running when the run becomes CRITICAL count as NORMAL reviews", async (t) => {
+  const s = await normalRun(t);
+  s.spawn(...SPECIALISTS);
+  s.spawn("nemo-implementer-critical", "nemo-tester");
+  await s.review("PASS", ...SPECIALISTS);
+  s.spawn(...NOT_IN_NORMAL);
+  await s.review("PASS", ...NOT_IN_NORMAL);
+  assert.deepEqual(openItems(s), SPECIALISTS.map(LOWER_MODE));
+});
+
+test("quality and QA listed before security in one CRITICAL batch count as CRITICAL reviews, also when a refused task call comes in between", async (t) => {
+  for (const refusedCall of [false, true]) {
+    const s = await normalRun(t);
+    s.write(s.sub("nemo-implementer"), "src/accesstoken.js", SENSITIVE);
+    assert.equal(dispatch(s, ...CRITICAL_SPECIALISTS), undefined);
+    if (refusedCall) assert.equal(dispatch(s, "nemo-qa")?.block, true, "sent before the batch started, so the run still looks NORMAL");
+    s.spawn(...CRITICAL_SPECIALISTS);   // one by one, quality and QA first
+    await s.review("PASS", ...CRITICAL_SPECIALISTS);
+    s.spawn("nemo-tester", "nemo-final-review");
+    await s.review("PASS", "nemo-final-review");
+    assert.deepEqual(openItems(s), [], `refused call: ${refusedCall}`);
+  }
+});
+
+test("end to end: a CRITICAL diff cannot be published on NORMAL reviews; the missing agents and a second quality and QA review open it", async (t) => {
+  const s = await normalRun(t);
+  s.write(s.sub("nemo-implementer"), "src/accesstoken.js", "export const ttl = 60;\n");
+  await s.review("PASS", ...SPECIALISTS);
+  const reason = s.sh(PUSH)?.reason ?? "";
+  assert.match(reason, /risk floor: the diff needs CRITICAL \(security-sensitive paths: src\/accesstoken\.js\)/);
+  assert.match(reason, /nemo-security: no verdict yet/);
+  assert.match(reason, /nemo-final-review: no verdict yet/);
+  assert.match(reason, /nemo-performance: no verdict yet/);
+  assert.match(reason, /nemo-tester: has not run/);
+  assert.doesNotMatch(reason, /\n- reviewer/, "it ran in the NORMAL batch");
+  s.spawn("nemo-tester");
+  assert.equal(dispatch(s, ...CRITICAL_SPECIALISTS), undefined);
+  s.spawn(...CRITICAL_SPECIALISTS, "nemo-final-review");
+  await s.review("PASS", ...CRITICAL_SPECIALISTS, "nemo-final-review");
+  assert.equal(s.sh(PUSH), undefined);
+});
+
 const DRAFT_ONLY = /^SUPER-NEMO gate: final review requires human review; open the PR as a draft with --draft as the first argument \(gh pr create --draft --title …\); a human marks it ready and merges\.$/;
 const PUSH_REFUSED = /^SUPER-NEMO gate: final review requires human review; push to a feature branch only \(.*\); use a bare branch name or HEAD:refs\/heads\/<branch>; a human merges\.$/;
 
 async function humanReview(t, options) {
   const s = worktreeSession(t, new Map(), options);
-  s.spawn("nemo-implementer");
+  s.spawn(...NORMAL_TEAM);
   s.write(s.sub("nemo-implementer"), "a.js", SMALL);
   await s.review("PASS", ...SPECIALISTS);
   await s.review("HUMAN_REVIEW_REQUIRED", "nemo-final-review");
@@ -602,7 +1233,7 @@ test("after a final HUMAN_REVIEW_REQUIRED only a push and a draft PR are allowed
 
 test("after a final PASS a ready PR, marking ready, merging and a push to main are allowed", async (t) => {
   const s = worktreeSession(t);
-  s.spawn("nemo-implementer");
+  s.spawn(...NORMAL_TEAM);
   s.write(s.sub("nemo-implementer"), "a.js", SMALL);
   await s.review("PASS", ...SPECIALISTS, "nemo-final-review");
   for (const c of ["gh pr create --title x", "gh pr ready", "gh pr merge --squash 12", "git push origin HEAD:main"]) assert.equal(s.sh(c), undefined, c);
@@ -639,7 +1270,7 @@ test("draft-only lasts for the session: no later PASS, reset or reviewed code ch
   s.write(s.main, "a.js", `${SMALL}export const c = 3;\n`);   // a LIGHT change: nemo-quality alone closes its gate
   await s.review("PASS", "nemo-quality");
   assert.match(s.sh("gh pr ready")?.reason ?? "", DRAFT_ONLY, "a closed LIGHT gate");
-  s.spawn("nemo-implementer");
+  s.spawn(...NORMAL_TEAM);
   s.write(s.sub("nemo-implementer"), "a.js", `${SMALL}export const c = 4;\n`);
   assert.match(s.sh("gh pr ready")?.reason ?? "", /publication waits/);
   await s.review("PASS", ...SPECIALISTS, "nemo-final-review");
@@ -659,7 +1290,7 @@ test("draft-only survives removing the worktree that got HUMAN_REVIEW_REQUIRED",
 
 test("a final HUMAN_REVIEW_REQUIRED limits publication only once a repository has changes", async (t) => {
   const s = worktreeSession(t, new Map(), { inCheckout: true });
-  s.spawn("nemo-implementer");   // the main checkout gets a run; nothing has changed yet
+  s.spawn(...NORMAL_TEAM);   // the main checkout gets a run; nothing has changed yet
   assert.deepEqual([...s.runs.keys()], [s.session]);
   await s.review("HUMAN_REVIEW_REQUIRED", "nemo-final-review");
   for (const c of ["gh pr create --title x", "gh pr ready"]) assert.equal(s.sh(c), undefined, c);
@@ -918,13 +1549,13 @@ test("subagents may never run sn publish, in any shape", () => {
 
 test("sn publish waits for the review gates like git push and stays refused to subagents", async (t) => {
   const s = worktreeSession(t);
-  s.spawn("nemo-implementer");
-  s.write(s.sub("nemo-implementer"), "a.js", SMALL);
+  s.spawn(...CRITICAL_TEAM);
+  s.write(s.sub("nemo-implementer-critical"), "a.js", SMALL);
   const publish = `${SN} publish --title x --body-file pr.md`;
   assert.match(s.sh(publish)?.reason ?? "", /publication waits[\s\S]*nemo-quality: no verdict yet/);
   assert.match(s.sh(`cd ${s.wt.dir} && ${SN} publish --no-pr`, s.session)?.reason ?? "", /publication waits/);
-  await s.review("PASS", ...SPECIALISTS);
-  assert.match(s.sh(publish)?.reason ?? "", /nemo-final-review: no verdict yet/, "the final review still gates sn publish");
+  await s.review("PASS", ...CRITICAL_SPECIALISTS);
+  assert.match(s.sh(publish)?.reason ?? "", /nemo-final-review: no verdict yet/, "the final review still gates sn publish in CRITICAL");
   await s.review("PASS", "nemo-final-review");
   const sub = s.omp.emit("tool_call", { toolName: "bash", input: { command: publish, cwd: s.wt.dir } }, s.sub("nemo-implementer", s.wt.dir));
   assert.match(sub?.reason ?? "", /only the primary orchestrator may publish/);
@@ -973,7 +1604,7 @@ test("while draft-only, sn publish may only target origin; every other or unclea
 
 test("outside draft-only, sn publish to another remote waits only for the review gates", async (t) => {
   const s = worktreeSession(t);
-  s.spawn("nemo-implementer");
+  s.spawn(...NORMAL_TEAM);
   s.write(s.sub("nemo-implementer"), "a.js", SMALL);
   assert.match(s.sh(`${SN} publish --remote other`)?.reason ?? "", /publication waits/);
   await s.review("PASS", ...SPECIALISTS, "nemo-final-review");

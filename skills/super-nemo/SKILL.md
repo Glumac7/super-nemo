@@ -5,86 +5,65 @@ description: SUPER-NEMO risk-routed engineering workflow (LIGHT / NORMAL / CRITI
 
 # SUPER-NEMO
 
+Goal: the requested change, correct and no larger than needed, checked by someone who did not write it, with effort in proportion to the risk. You orchestrate and report; reviewers give the verdicts.
+
 Standards: `~/.super-nemo/current/standards/ENGINEERING.md`. Repository and company instructions override SUPER-NEMO.
 
-Details live in on-demand files. Read each one when its trigger applies; its rules bind like this file:
-- `skill://super-nemo/scope.md`: writing `task.md` (contract, overlap with other work, scope decisions, approach challenge).
-- `skill://super-nemo/scope-audit.md`: before implementing (pre-task state), before accepting any author output, before handoff.
-- `skill://super-nemo/authorship.md`: NORMAL/CRITICAL, before dispatching an implementer or tester, and in fix loops.
-- `skill://super-nemo/evidence.md`: at the integrated check stage.
-- `skill://super-nemo/review.md`: dispatching reviewers, and before acting on any finding.
+Read these when they apply; they bind like this file. The author needs them too: name the ones that apply in the assignment of whoever writes the code or tests.
 - `skill://super-nemo/bug-fix.md`: the request is a defect.
 - `skill://super-nemo/ui.md`: the change is visible in a UI.
-- `skill://super-nemo/critical.md`: CRITICAL, before the review batch.
+- `skill://super-nemo/review.md`: LIGHT and NORMAL, before acting on a finding; NORMAL, before dispatching reviewers.
+- `skill://super-nemo/critical.md`: CRITICAL, the complete process. Read it before preparing; it replaces Prepare, Modes and the diff procedure below.
 - `skill://super-nemo/gates.md`: a SUPER-NEMO gate blocks a call or the stop.
-- `skill://super-nemo/recovery.md`: a task fails, is cancelled or returns no verdict.
+- `skill://super-nemo/recovery.md`: an agent fails, is cancelled or returns no verdict.
 - `skill://super-nemo/publish.md`: PR body, publication, or the user asks to be grilled before a PR.
 
-## 0. Runtime
+SUPER-NEMO needs the `nemo-*` task agents. If your `task` tool does not offer `nemo-implementer`, you are not in OMP: without a `super-nemo` prefix ignore this skill; with one, tell the user to run `omp "<their original message>"` from the repository, and stop. When the extension prepares a planning request or the user sends a `nemo-plan` control, follow `skill://nemo-planning` first; implementation stays blocked while a plan is pending.
 
-SUPER-NEMO runs on OMP with the `nemo-*` task agents. If your `task` tool does not offer `nemo-implementer`, you are not in OMP. Without a `super-nemo` prefix, ignore this skill and work normally. With a prefix, don't emulate the workflow: tell the user to run `omp "<their original message>"` from the repository, and stop.
+## Route
 
-## Selective planning before implementation
+An explicit mode wins. Otherwise judge from the request and a short look at the affected code:
 
-When the extension prepares a planning request or the user sends a `nemo-plan` control, read `skill://nemo-planning` and follow it. Planning is separate from risk mode and never replaces the ownership, review, risk or publication controls below; while a plan is pending, implementation stays blocked.
+- **CRITICAL**: the change affects authn/authz, other security-sensitive code, secrets, PII, money, DB migrations, infrastructure/deploy, agent or tool permissions, destructive operations, major architecture or production-critical behavior. Judge what the code does, not what a file is called.
+- **LIGHT**: tiny, isolated and low-risk: a small fix, UI tweak, small test or trivial refactor.
+- **NORMAL**: everything else.
 
-## 1. Route
+Undecided between two modes after looking: take the higher. Say the mode and a one-line reason. Move up as soon as the work proves bigger or riskier than the mode, and then meet the higher mode's requirements for the whole change. The gate checks the diff's own risk when you dispatch reviewers and again at the stop; when it asks for a higher mode, move up then. Move down only when the user's steering makes the whole remaining change LIGHT.
 
-An explicit mode wins. For `super-nemo:` or an unprefixed engineering request (AUTO), classify:
+## Prepare
 
-- **CRITICAL**: authn/authz, security-sensitive code, secrets, PII, DB migrations, infrastructure/deploy, agent/tool permissions, destructive operations, money, major architecture, or production-critical behavior.
-- **LIGHT**: tiny fix, UI tweak, small test, trivial refactor; isolated and low-risk.
-- **NORMAL**: everything else (features, business logic, APIs, meaningful refactors, bug fixes).
+1. Work in a git repository, on a branch: on `main`/`master`/a protected branch, create one first (the repo's naming, else `super-nemo/<slug>`). The user's existing uncommitted work stays as it is: never stash, reset or discard it.
+2. `BASE=$(git rev-parse HEAD)`; `SN="$(git rev-parse --absolute-git-dir)/super-nemo"; mkdir -p "$SN"`. Evidence lives there, untracked. Note any uncommitted changes that were there before you.
+3. Write `$SN/task.md`, short: the outcome, observable acceptance criteria (every behavior the request names, including its failure and edge cases), non-goals, the approach and why nothing simpler does it, the paths you expect to change, and the check commands. This is what authors and reviewers work from, so a requirement missing here is a requirement lost. Don't edit the criteria later to clear a verdict.
+4. NORMAL: look for other work on the same files (`git worktree list`, `git log --branches --not "$BASE" -- <paths>`, open PRs if `gh` works) and raise only real collisions.
 
-Judge inline from the request and a bounded inspection of the affected code; never spawn a judge or review agent to pick a mode. Choose LIGHT when the change is clearly tiny, isolated and low-risk; don't inflate it for hypothetical future scope. When concrete scope or risk stays uncertain between two modes, pick the higher. State the mode and a one-line reason. Re-route explicitly: upward only when inspection or implementation reveals concrete scope/risk beyond the mode; downward only when, after user steering, the whole remaining change (including integrated author output) is LIGHT, then follow LIGHT including its single `nemo-quality` review. In NORMAL/CRITICAL, taking over production code yourself is a re-route. When the user steers mid-run, answer first and never block in `wait` on an author whose task they changed: steer it via `write agent://<id>` or cancel it (`recovery.md`). The mode alone decides the native review gate and test author: LIGHT has neither; NORMAL and CRITICAL always require both, also when routed automatically.
+Stay within the request. Ask the user only when acceptance criteria are truly ambiguous, or when the work needs a different outcome, a new dependency, or a public-contract or architecture change they did not ask for. Useful extras are suggestions in the report, never silent additions.
 
-## 2. Prepare (all modes)
+## Modes
 
-1. Must be inside a git repo. Read its instructions and the code the task touches.
-2. On `main`/`master`/a protected branch, create a branch first (repo's naming convention, else `super-nemo/<slug>`). Never commit to a protected branch.
-3. Record `BASE=$(git rev-parse HEAD)`.
-4. `SN="$(git rev-parse --absolute-git-dir)/super-nemo"; mkdir -p "$SN"`: evidence lives there, inside `.git`, so it is never tracked.
-5. Write a short scope contract in `$SN/task.md` (`scope.md`) and record pre-task state (`scope-audit.md`). NORMAL/CRITICAL: check overlap with other work (`scope.md`). No new tracked planning/report files.
+**LIGHT** — no advisor, no authoring agents, one review.
+1. Make the change yourself, with a test when behavior changes. Run the relevant checks and exercise the changed behavior; record commands and results in `$SN/checks.md`.
+2. Write the whole change to `$SN/diff.patch` (see below) and dispatch one `nemo-quality` review: say it is LIGHT and give it the repository root and the paths of `task.md`, `checks.md` and `diff.patch`.
+3. Fix material defects you can confirm (wrong behavior, security risk, broken contract, unauthorized scope, complexity with a concrete cost) once and re-run the affected checks. There is no second review. A material defect left open is reported as open, not as done.
 
-Before implementation, follow these yourself for LIGHT work and put them in the implementer's task for NORMAL/CRITICAL: `ui.md` for UI changes, `bug-fix.md` for defects, and the **order of work**: first a correct working feature with the smallest sound implementation; then simplify/clean up and check architecture; then measure and optimize demonstrated bottlenecks. Security, correctness and resource constraints apply throughout: no deliberately inefficient first pass, avoidable allocations/copies/computation, or speculative optimization. Do not attribute this sequence to Uncle Bob without a source or claim AI makes it inapplicable.
+**NORMAL** — one author, independent review of the finished work.
+1. Dispatch one `nemo-implementer` with `isolated: false` and the path of `task.md`. It owns production code and tests, runs the checks while it works, and hands over finished, checked work.
+2. Look at the diff yourself: does it do what `task.md` says, and nothing else? Run the repo's checks once on the finished state, exercise the changed behavior through its real entry point, and record commands and results in `$SN/checks.md`.
+3. In one batch dispatch `nemo-quality`, `nemo-qa` and OMP's native `reviewer`, plus `nemo-failures` when the diff changes error handling (`review.md`). Say in each context that it is NORMAL.
+4. Send confirmed findings to the same implementer, re-run the affected checks, and re-run the reviewers that failed (`reviewer` only if it had confirmed material findings). At most two loops, then report what is open. Done means the latest verdict of every `nemo-*` reviewer is PASS, at least one of those PASS verdicts is for the final code, and no confirmed material `reviewer` finding is open.
 
-**Elegant solution checkpoint** (all modes): after the first correct implementation and before integrated checks, ask: “Knowing everything you know now, what is the simplest sound solution?” If the patch relies on duplicated logic, symptom-only exceptions or obsolete paths, replace that complexity within the approved scope. Do not blindly discard working code, unrelated edits or user work. In NORMAL/CRITICAL the production implementer owns this cleanup; preserve tester ownership, re-route if risk grows, and run the existing checks and review gates on the resulting patch.
+**CRITICAL** — safety over speed. A separate tester, security and performance review, final review and a human. Follow `critical.md`, the complete process: read it before preparing; it replaces Prepare, Modes and the diff procedure below.
 
-## 3. Modes
+**The diff for reviewers.** Most reviewers have no shell, so they need a file: list the changed names first (`git diff --name-status <BASE>` and `git ls-files --others --exclude-standard`), then write `git diff <BASE> -- <paths>` and, for each new file, `git diff --no-index -- /dev/null <file>` to `$SN/diff.patch`. Leave out `.env`, key and credential files and name them instead. Rewrite it after every fix.
 
-The mode selects the implementer, and the implementer's definition attaches the advisor (models `@advisor` / `@advisor-critical`, guidance from the SUPER-NEMO watchdog). Never change `advisor.*` settings or run `/advisor` yourself. Advisor notes are input for the implementer and reviewers, never verdicts. After an advised implementer settles, read its full transcript `<id>.jsonl` in the session artifacts dir (`history://<id>` truncates notes) for `<advisory>` notes delivered after its final yield; send unresolved concern/blocker notes back to the same implementer via `write agent://<id>` and include them in reviewer context.
+## Limits in every mode
 
-**LIGHT**: explicit tiny-change exception: no swarm, no advisor, no dedicated tester, no native or final review gate. If concrete evidence shows the work is bigger or riskier than LIGHT, stop and re-route upward.
-1. Implement the smallest sound change yourself, including any necessary tests. Keep preparation/evidence concise; inspect the affected path and direct dependencies, not unrelated subsystems.
-2. Run relevant checks and exercise changed behavior; for documentation-only changes, inspect the instructions directly. Record actual results in `checks.md`; no unrelated check matrices or reruns of unchanged green checks.
-3. Dispatch exactly one `nemo-quality` review with the scope contract, diff and check evidence, explicitly identifying LIGHT. Review the changed path and only the surrounding code needed to establish a concrete defect; no additional reviewers or separate judging pass.
-4. Only confirmed (`review.md`) material defects require correction: incorrect behavior, a security risk, a broken contract, unauthorized scope, or unnecessary complexity with a concrete maintenance cost. Optional polish and style are non-blocking. On `FIX_REQUIRED`, fix confirmed material findings once and re-run affected checks; no second review cycle. An unresolved material finding is reported as unresolved and blocks handoff rather than claiming PASS. Otherwise report the verdict, corrections and check results; stop.
+- Authors never approve their own work, and tests are never weakened, skipped or deleted to make a change pass. A test changes only when the requested behavior changed.
+- Never push protected branches, merge, deploy, mark a PR ready, run destructive DB/infra operations or read secrets. Agents you dispatch also never commit or push. Commit, push or open a draft PR only when the user asked for it in this session (`publish.md`).
+- Ask before installing tools, starting containers or shared services, or touching anything outside the repository's own test setup.
+- A finding is fixed only after it is confirmed (`review.md`). A reviewer that did not run is GATE NOT RUN, never PASS.
+- When the user steers mid-run, answer first, then redirect the running agent (`write agent://<id>`) or cancel it (`recovery.md`).
 
-**NORMAL**
-1. Plan: add a short spec to `task.md` (approach, production files, tests and ownership).
-2. Spawn one `nemo-implementer` (`authorship.md`) with the spec for production changes only; it runs with the NORMAL advisor.
-3. Integrate its source, then dispatch `nemo-tester` with `isolated: false` in the dedicated disposable target containing that exact effective source state for behavioral tests and necessary fixtures, including failure paths.
-4. Audit the complete candidate against the source snapshot and explicit allowlist before applying validated tests, then diff + checks (`evidence.md`). Route failures to the appropriate owner and repeat until green.
-5. One batch in parallel: `nemo-quality`, `nemo-qa`, native `reviewer` (`review.md`), plus `nemo-failures` when the diff changes error handling (try/catch/except, `.catch(`, `finally`, `|| true`, `if err != nil`).
-6. On `FIX_REQUIRED` or a material `reviewer` finding: confirm it (`review.md`), route confirmed findings to the responsible implementer or tester, then refresh evidence, re-run affected checks, and re-run only reviewers that failed (`reviewer` only if it had material findings). Max two loops, then report what is open.
-7. `nemo-final-review` with task, diff, checks and all findings, including `reviewer`'s and any you refuted.
+## Report
 
-**CRITICAL**: safety over speed.
-1. Add requirements and a threat sketch to `task.md`: assets, trust boundaries, abuse cases, rollback.
-2. If the design is non-trivial: `nemo-quality` pre-review of the plan.
-3. `nemo-implementer-critical` (`authorship.md`) for production changes only; it runs with the stronger critical advisor and reports how it resolved each advisor concern/blocker.
-4. Integrate its source, then dispatch `nemo-tester` with `isolated: false` in the dedicated disposable target containing that exact effective source state, for behavioral tests and necessary fixtures, including failure and threat-sketch abuse paths.
-5. Audit the complete candidate against the source snapshot and explicit allowlist before applying validated tests, then diff + checks including security tooling; route failures by ownership and require green before continuing, as in NORMAL.
-6. After the model preflight in `critical.md`, one batch in parallel: `nemo-security`, `nemo-quality`, `nemo-qa`, **`nemo-performance`**, native `reviewer`, plus `nemo-failures` when the diff changes error handling.
-7. Fix loop as in NORMAL, preserving production/test ownership and integration order, including `nemo-performance`: resolve confirmed `FIX_REQUIRED` findings, refresh measurements for relevant changes after source and test integration, and re-run failed reviewers. Record measurement limits even when there is no supported finding.
-8. `nemo-final-review` with all evidence and findings, including performance verdict, measurements and limits.
-9. End with **HUMAN REVIEW REQUIRED**: list what the human must check. By default leave local changes on the feature branch; only the primary orchestrator may perform the explicitly authorized draft handoff (`publish.md`). A draft never satisfies human review.
-
-## 4. Rules and report
-
-- You orchestrate; you never approve. Verdicts come from the reviewers.
-- Implementers and reviewers must never commit, push, open PRs, merge, deploy, run destructive DB/infra commands, or read secrets. Only the primary orchestrator may evaluate direct session-level publication approval (`publish.md`).
-- Never push protected branches, merge, deploy, mark PRs ready for review, run destructive DB/infra operations, or read secrets as part of this workflow.
-- Never amend `task.md` acceptance criteria after review to clear a verdict. Required gates and unresolved material findings cannot be waived for publication.
-- Details go to `$SN/report.md`: each reviewer's verdict (`reviewer`: `overall_correctness` + material findings and how each was resolved), confirmed and refuted findings with reasons, performance evidence/limits in CRITICAL and the final-review verdict verbatim.
-- Chat report (short), linking the absolute path of `$SN/report.md`: lead with mode, branch, what changed and what the user must do next; checks with actual results in one line; pending gates and open items. End with one line naming exactly what is pending, distinguishing required gate/finding resolution from publication authorization (in CRITICAL, after the **HUMAN REVIEW REQUIRED** block); this is not a new approval path (`publish.md` is unchanged).
+Write `$SN/report.md`: verdicts, findings with how each was resolved or refuted and why, check results, open items. In chat, short, with its absolute path: mode and branch, what changed, what the user must do next, checks with actual results, and one last line naming exactly what is pending. CRITICAL ends with **HUMAN REVIEW REQUIRED** and what the human must check.

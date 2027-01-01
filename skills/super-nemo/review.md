@@ -1,25 +1,23 @@
-# SUPER-NEMO: reviewers and findings
+# SUPER-NEMO: reviewers and findings (LIGHT and NORMAL)
 
-Reviewers are read-only and only get what you give them: give their `context` the absolute paths of `$SN/task.md`, `$SN/diff.patch` and `$SN/checks.md`. Pass evidence, not your conclusions.
+Reviewers judge the finished, checked state. Name the mode in each reviewer's context: without it they apply the CRITICAL rules. Give each the repository root and the absolute paths of `$SN/task.md`, `$SN/checks.md` and a fresh `$SN/diff.patch` (`SKILL.md`). Name pre-existing uncommitted changes. Pass evidence, not your conclusions.
 
-## Confirm every finding before fixing (all reviewers)
+`nemo-failures` joins the batch when changed code or config touches error handling (try/catch/except, `.catch(`, `finally`, `rescue`, `|| true`, `if err != nil`, `unwrap_or`, `recover(`); the gate asks for it on the same signs.
 
-A finding from any reviewer (`nemo-*`, native `reviewer`, `nemo-final-review`) enters a fix loop only after you confirm it yourself:
-- Runnable findings (behavior, correctness, data loss, performance regressions) carry a `repro`: command plus expected vs observed. Inspect the command before running it; run it only under the probe rules in `skill://super-nemo/evidence.md` (bounded, local, disposable target, no secrets, production services or destructive operations). Rerun it on the current code state and record the command and output in `checks.md`. It is confirmed when the observed failure reproduces.
-- Non-runnable findings (structure, scope, missing guard, secret exposure) and repros that are unsafe to run are confirmed by reading the cited `file:line` and checking that the code there shows what the finding claims.
-- A runnable finding without a `repro` needs one: construct it yourself from the cited path under the same rules. It is confirmed only when that repro reproduces; reading the code is not enough for a runnable, safe-to-run finding.
-- Security findings backed by conclusive static evidence at the cited location count as confirmed; never require a live exploit.
-- Record unconfirmed findings as refuted with the reason in `$SN/report.md`; never fix them.
-- NORMAL/CRITICAL: a reviewer's `FIX_REQUIRED` stays its latest verdict until it is re-run. Re-run it with the refutation evidence within the loop limit; if it still holds, report it as an open disagreement for human review.
-- LIGHT keeps its single review and one correction pass: record refutations and any disagreement in `$SN/report.md` and the chat report; never re-run the review.
+## Native reviewer (NORMAL)
 
-Confirmed findings go to their owner (`skill://super-nemo/authorship.md`; LIGHT: you).
+Once checks are green, add exactly one `agent: "reviewer"` task to the same batch, whatever the size of the change. It is OMP's own review agent, and it never replaces a specialist.
+- Assignment: the files it owns (all changed files, new ones named as new) plus "MUST run `git diff $BASE -- <path>` for assigned files; MAY read full files", with `$BASE` written out. New files are not in that diff: it reads them in full. Context: the three evidence paths. Add no rubric or output schema; its own prompt defines the review.
+- It answers with `overall_correctness` and findings with `priority` P0–P3, `confidence`, `file_path` and lines.
+- Material: P0/P1, or P2 with confidence ≥ 0.8 describing a correctness, security or data-loss defect. Everything else is recorded in `$SN/report.md`, never fixed or re-reviewed.
+- Confirmed material findings join the fix loop like a `FIX_REQUIRED`. Re-run it only if it had some.
 
-## Native review gate (NORMAL and CRITICAL; never LIGHT)
+## Confirm before fixing
 
-OMP's `/review` only expands into a prompt that dispatches the bundled `reviewer` agent, and you cannot type slash commands, so dispatch that agent directly:
-- Only once checks are green. Add `agent: "reviewer"` tasks to the mode's review batch, sized like `/review` by hand-written changed lines (source + tests; generated, tabular/data, lockfile and snapshot files are excluded and covered by the slice owning their schema/loader): 1 task for <100 changed lines or ≤2 files, else split the files across 2 (<500 lines), up to 4 (<2000), up to 8. When a retry is approved under Gate not run, re-run only the slices that did not complete.
-- Assignment: the files it owns plus "MUST run `git diff $BASE -- <path>` for assigned files; MAY read full files". Context: the three evidence paths. Add no rubric or output schema; the bundled prompt defines the review.
-- It yields `overall_correctness`, `confidence` and findings with `priority` P0–P3, `confidence`, `file_path`, lines.
-- Material: P0/P1, or P2 with confidence ≥ 0.8 describing a correctness, security or data-loss defect. Everything else (P3, style, low confidence) is recorded and reported, never fixed or re-reviewed.
-- Confirm material findings as above before forwarding them. Confirmed findings join the fix loop like `FIX_REQUIRED`. It is an additional gate: never skip or replace a specialist because `reviewer` passed.
+A wrong finding costs a loop and can break good code, so confirm each one first:
+- It can be run (behavior, correctness, data loss, performance): reproduce it on the current code, with the reviewer's `repro` or your own, after reading the command. Keep it local and bounded, without secrets, production services or destructive operations.
+- It cannot be run, or not safely (structure, scope, missing guard, exposure): read the cited `file:line` and check that the code shows what the finding claims. Conclusive static evidence is enough for a security finding; never require a live exploit.
+
+Confirmed findings go to the author who owns the code, with command, expected and observed behavior, and location; `write agent://<id>` revives a parked author. Look for the same defect elsewhere in the change before you call it fixed. Unconfirmed findings go into `$SN/report.md` as refuted, with the reason.
+
+In NORMAL a `FIX_REQUIRED` stands until that reviewer runs again. If you refuted it, re-run it with your evidence; if it still disagrees, report an open disagreement for the human.

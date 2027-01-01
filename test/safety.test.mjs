@@ -149,14 +149,16 @@ test("an existing well-formed block is replaced in place and restored on uninsta
 
 test("a differing SUPER-NEMO advisor in WATCHDOG.yml aborts; an identical one is left alone", (t) => {
   const s = sandbox(t);
-  s.write("WATCHDOG.yml", "advisors:\n  - name: SUPER-NEMO\n    tools: [read]\n");
-  const before = snapshot(s.home);
-  const res = s.sn(INSTALL);
-  assert.equal(res.code, 1);
-  assert.match(res.out, /advisor named SUPER-NEMO already exists and differs/);
-  assert.deepEqual(snapshot(s.home), before);
+  for (const edited of ["    tools: [read]\n", "    tools: [read, grep, glob]\n    model: alpha/big\n", "    scope: all\n    tools: [read, grep, glob]\n", "    scope: subagent\n    tools: [read, grep, glob, bash]\n"]) {
+    s.write("WATCHDOG.yml", `advisors:\n  - name: SUPER-NEMO\n${edited}`);
+    const before = snapshot(s.home);
+    const res = s.sn(INSTALL);
+    assert.equal(res.code, 1, res.out);
+    assert.match(res.out, /advisor named SUPER-NEMO already exists and differs/);
+    assert.deepEqual(snapshot(s.home), before, edited);
+  }
 
-  s.write("WATCHDOG.yml", "advisors:\n  - name: SUPER-NEMO\n    tools: [read, grep, glob]\n");
+  s.write("WATCHDOG.yml", "advisors:\n  - name: SUPER-NEMO\n    scope: subagent\n    tools: [read, grep, glob]\n");
   const same = s.read("WATCHDOG.yml");
   assert.equal(s.sn(INSTALL).code, 0);
   assert.equal(s.read("WATCHDOG.yml"), same);

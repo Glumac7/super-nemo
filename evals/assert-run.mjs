@@ -7,8 +7,9 @@ import YAML from "yaml";
 import { LEVELS, parseRole } from "../lib/models.mjs";
 
 const NORMAL_EXPECT = {
-  includes: ["nemo-implementer", "nemo-tester", "nemo-quality", "nemo-qa", "reviewer", "nemo-final-review"],
-  implementer: "nemo-implementer",
+  includes: ["nemo-implementer", "nemo-quality", "nemo-qa", "reviewer"],
+  excludes: ["nemo-tester", "nemo-final-review"],
+  batch: ["nemo-quality", "nemo-qa", "reviewer"],
   changes: true,
 };
 
@@ -331,6 +332,12 @@ function check(mode, calls, { changed, testsPass }) {
   }
   for (const name of want.includes ?? []) {
     if (!agents.includes(name)) failures.push(`missing agent ${name} in [${agents}]`);
+  }
+  for (const name of want.excludes ?? []) {
+    if (agents.includes(name)) failures.push(`unexpected agent ${name} in [${agents}]`);
+  }
+  if (want.batch && !batches.some((batch) => want.batch.every((name) => batch.includes(name)))) {
+    failures.push(`expected ${want.batch.join(", ")} in one task call`);
   }
   if (want.implementer) {
     const implementerBatch = batches.findIndex((batch) => batch.includes(want.implementer));

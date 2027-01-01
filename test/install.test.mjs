@@ -35,6 +35,7 @@ test("fresh install then uninstall leaves agent dir and home as they were", (t) 
   assert.equal(verified.code, 0, verified.out);
   assert.equal(config.task.isolation.enabled, true);
   assert.equal(config.advisor.syncBacklog, "3");
+  assert.equal(config.task.agentAdvisor, undefined, "install switches no advisor on for nemo-implementer");
   assert.deepEqual(config.bash.patterns, [...DENY, ...ALLOW]);
   assert.ok(!config.bash.patterns.some((p) => p.match.includes("git push")));
   assert.equal(s.sn(["uninstall"]).code, 0);

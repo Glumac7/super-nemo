@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import YAML from "yaml";
 import { REVIEWERS } from "../lib/gate.mjs";
 import { REPO } from "./helpers.mjs";
 
@@ -41,25 +42,59 @@ test("every skill:// reference in skills, agents and the AGENTS block resolves t
   assert.deepEqual(broken, []);
 });
 
-test("every on-demand file of the super-nemo skill is reachable from the router", () => {
-  const dir = path.dirname(ROUTER);
+// The files of the super-nemo skill that references lead to from this one.
+function reachable(from) {
   const seen = new Set();
-  const queue = [ROUTER];
+  const queue = [from];
   while (queue.length) {
-    const file = queue.shift();
-    for (const ref of references(file)) {
+    for (const ref of references(queue.shift())) {
       if (ref.skill !== "super-nemo" || !ref.file) continue;
-      const target = path.join(dir, ref.file);
+      const target = path.join(path.dirname(ROUTER), ref.file);
       if (!seen.has(target) && fs.existsSync(target)) {
         seen.add(target);
         queue.push(target);
       }
     }
   }
+  return seen;
+}
+
+test("every on-demand file of the super-nemo skill is reachable from the router", () => {
+  const dir = path.dirname(ROUTER);
+  const seen = reachable(ROUTER);
   const direct = new Set(references(ROUTER).filter((r) => r.skill === "super-nemo" && r.file).map((r) => r.file));
-  assert.ok(direct.size >= 8, `the router links its on-demand files: ${[...direct]}`);
+  const topLevel = fs.readdirSync(dir).filter((f) => f.endsWith(".md") && f !== "SKILL.md");
+  assert.ok(topLevel.length > 0);
+  assert.deepEqual(topLevel.filter((f) => !direct.has(f)), [], "the router links every on-demand file itself");
   const unreachable = files(dir).filter((f) => f !== ROUTER && !seen.has(f)).map((f) => path.relative(dir, f));
   assert.deepEqual(unreachable, []);
+});
+
+test("critical.md leads to every file of the CRITICAL process; the router itself links none of them", () => {
+  const dir = path.dirname(ROUTER);
+  const rules = files(path.join(dir, "critical"));
+  assert.ok(rules.length > 0);
+  const seen = reachable(path.join(dir, "critical.md"));
+  assert.deepEqual(rules.filter((f) => !seen.has(f)).map((f) => path.relative(dir, f)), []);
+  assert.deepEqual(references(ROUTER).filter((r) => r.skill === "super-nemo" && r.file.startsWith("critical/")), [], "LIGHT and NORMAL runs are not sent there");
+});
+
+test("the quality and QA review skills hold a part per process, and a task that names no mode gets the CRITICAL one", () => {
+  for (const name of ["nemo-quality-review", "nemo-qa-review"]) {
+    const text = fs.readFileSync(path.join(REPO, "skills", name, "SKILL.md"), "utf8");
+    const [intro, ...parts] = text.split(/^## /m);
+    assert.deepEqual(parts.map((p) => p.split("\n")[0]), ["LIGHT and NORMAL", "CRITICAL"], name);
+    for (const p of parts) assert.match(p, /FIX_REQUIRED/, `${name}: each part is a whole review, with its verdicts`);
+    assert.match(intro, /CRITICAL, or no mode named: apply the second part only\./, name);
+  }
+});
+
+test("no advisor runs in the main session or on nemo-implementer; the critical implementer has one", () => {
+  const roster = YAML.parse(fs.readFileSync(path.join(REPO, "watchdog", "WATCHDOG.yml"), "utf8")).advisors;
+  assert.deepEqual(roster.map((a) => [a.name, a.scope]), [["SUPER-NEMO", "subagent"]]);
+  const front = (name) => YAML.parse(/^---\n([\s\S]*?)\n---/.exec(fs.readFileSync(path.join(REPO, "agents", `${name}.md`), "utf8"))[1]);
+  assert.ok(!Object.hasOwn(front("nemo-implementer"), "advisor"));
+  assert.equal(front("nemo-implementer-critical").advisor, "@advisor-critical");
 });
 
 test("agents autoload only shipped skills and every gated reviewer is a shipped agent", () => {

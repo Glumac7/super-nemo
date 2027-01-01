@@ -1,6 +1,6 @@
 # SUPER-NEMO
 
-A risk-routed coding workflow for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`). Once installed, it runs inside OMP whenever you ask for a change to a Git repository: small changes get a short path, risky ones get a dedicated tester, independent reviewers and a human-review handoff. It is OMP configuration (skills, agents, an extension), not a library you add to your project.
+A risk-routed coding workflow for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`). Once installed, it runs inside OMP whenever you ask for a change to a Git repository: small changes get a short path, most changes get independent reviews, and risky ones also get a dedicated tester, a security review and a human-review handoff. It is OMP configuration (skills, agents, an extension), not a library you add to your project.
 
 The authoritative workflow is [`skills/super-nemo/`](skills/super-nemo/): a short router ([`SKILL.md`](skills/super-nemo/SKILL.md)) plus on-demand rule files it names. This README covers installing, using and maintaining it.
 
@@ -35,23 +35,25 @@ Change requests trigger the workflow automatically. Questions and code reading d
 | Mode | When | Path |
 | --- | --- | --- |
 | LIGHT | Tiny, isolated, low-risk | Implement directly → checks → one `nemo-quality` review |
-| NORMAL | Most features, bug fixes, refactors | `nemo-implementer` with advisor → `nemo-tester` → checks → quality (including architecture), QA and native `reviewer` (plus `nemo-failures` if error handling changed) → `nemo-final-review` |
-| CRITICAL | Auth, secrets, PII, migrations, infra/deploy, permissions, money | `nemo-implementer-critical` with a stronger advisor → tester (including abuse cases) → checks including security tooling → NORMAL reviewers plus `nemo-security` and `nemo-performance` → final review → **human review required** |
+| NORMAL | Most features, bug fixes, refactors | `nemo-implementer` writes code and tests and runs the checks → checks on the finished state → `nemo-quality` (including architecture), `nemo-qa` and OMP's native `reviewer`, plus `nemo-failures` if error handling changed |
+| CRITICAL | Auth, secrets, PII, migrations, infra/deploy, permissions, money | Threat sketch → `nemo-implementer-critical` with an advisor → `nemo-tester` (including abuse cases) → checks including security tooling → NORMAL reviewers plus `nemo-security` and `nemo-performance` → `nemo-final-review` → **human review required** |
 
 Rules that hold in every mode:
 
-- **Scope contract.** Before work, the orchestrator records the requested outcome, acceptance criteria, non-goals and allowed production/test paths. Agents can't widen it. Material changes to the outcome, architecture, security risk or public contracts need your decision.
-- **Approach check** (NORMAL/CRITICAL). Before implementing, the orchestrator asks whether a simpler sound approach reaches the same outcome. It asks again when an assumption fails or new repositories, dependencies or contracts become necessary. CRITICAL also repeats it before costly or hard-to-reverse steps.
-- **Separate authorship.** Authors never approve their own work. In NORMAL/CRITICAL, implementers own production code. After the source is integrated, `nemo-tester` writes only allowlisted tests and fixtures, in a disposable copy of that exact source. The orchestrator verifies the source snapshot is unchanged and applies only validated test changes. This is a workflow rule, not an OS sandbox.
+- **Written task.** Before work, the orchestrator records the outcome, acceptance criteria, non-goals, approach and expected paths. Authors and reviewers work from that file. A different outcome, a new dependency, or a public-contract or architecture change you did not ask for needs your decision.
+- **Independent review.** Authors never approve their own work, and tests are never weakened to make a change pass.
 - **Local by default.** Work happens on a non-protected branch, and changes stay local. Only an explicit request in the session (or your approval of a [routine](#routines)) lets the orchestrator commit and run `sn publish`, which pushes the feature branch and opens a **draft** PR. It never merges, deploys or marks a PR ready.
 - **Proof-backed findings.** A reviewer finding is fixed only after the orchestrator confirms it: it reruns the finding's `repro` (command plus expected vs observed) or reads the cited `file:line`. Unconfirmed findings are recorded as refuted, with the reason, and not fixed.
 - **Gates not run.** Infrastructure failures (quota, auth, timeout) leave a gate *not run*, never passed.
 
+**Stricter CRITICAL process** ([`critical.md`](skills/super-nemo/critical.md)). The task also names the allowed production and test paths, and the orchestrator audits every changed path against them. It challenges the approach before implementation and again before costly or hard-to-reverse steps. Tests have a separate author: after the source is integrated, `nemo-tester` writes only allowlisted tests and fixtures, in a disposable copy of that exact source. The orchestrator verifies the source snapshot is unchanged and applies only validated test changes. This is a workflow rule, not an OS sandbox. A run that turns out to be CRITICAL midway keeps its code but goes through this whole process.
+
 **Mechanical gates** ([`lib/gate.mjs`](lib/gate.mjs), loaded by the extension) back up a narrower subset of these rules through OMP tool hooks:
 
 - No agent may read or write `.env`, key, `.npmrc`/`.netrc` or credential files. This includes this repo's own `.npmrc`.
-- Per-role write limits apply. Testers write only test paths, implementers never write tests, and `nemo-qa`/`nemo-performance` can't change files from the shell.
-- `sn publish`, `git push` and `gh pr create` are refused until the hook's recorded reviews clear. In NORMAL/CRITICAL it checks each required reviewer's last recorded receipt: the final review's must be PASS or HUMAN_REVIEW_REQUIRED on the current code, and the others' must be PASS. A verdict is only skipped as a repeat when the same reviewer, verdict and code state were already recorded, so a fix that gets re-reviewed is recorded again; it doesn't replace the workflow's own review requirements. Docs-only changes open no mechanical review gate (the workflow's own requirements and any draft-only limit still apply). In LIGHT, `nemo-quality` only needs a recorded verdict. The diff's own risk sets a minimum mode.
+- Per-role write limits apply. `nemo-tester` writes only test and fixture paths, `nemo-implementer-critical` never writes tests, and `nemo-qa`/`nemo-performance` can't change files from the shell.
+- The diff's own risk sets a minimum mode ([`lib/risk.mjs`](lib/risk.mjs)). Security-sensitive paths, risky constructs, cryptography, SQL built from values, dynamic HTML, added or removed access checks and decision results (`allowed = false`), spending limits, one-use sign-in links, agent permission settings and source files with binary data need CRITICAL. The gate names the path or code that caused it, first when reviewers are dispatched for a lower mode. It matches names and text line by line, so it can miss a sensitive change; the orchestrator still judges the risk itself.
+- `sn publish`, `git push` and `gh pr create` are refused until the hook's recorded reviews clear. In LIGHT, `nemo-quality` only needs a recorded verdict. In NORMAL, the latest verdicts of `nemo-quality` and `nemo-qa` must be PASS, at least one required PASS must be for exactly the current code, and the native `reviewer` must have been started. In CRITICAL, quality, QA, `nemo-security` and `nemo-performance` must be PASS, the final review must be PASS or HUMAN_REVIEW_REQUIRED on exactly the current code, and `reviewer` and `nemo-tester` must have been started; the gate can't read the results of those two. NORMAL and CRITICAL also need a PASS from `nemo-failures` when error handling changed, and any other reviewer that ran blocks while its latest verdict is FIX_REQUIRED. Docs-only changes open no mechanical review gate (the workflow's own requirements and any draft-only limit still apply).
 - `sn publish` counts only as one plain command that names the launcher by an explicit path (`~/.super-nemo/current/sn publish …`, `/abs/path/sn publish …`, `./sn publish …` or `cd <repo> && <that path> publish …`, with no chaining or substitution) resolving to this checkout's `sn`. Bare `sn publish` from `PATH` and other shapes are refused.
 - After a final HUMAN_REVIEW_REQUIRED on code that differs from the run's tracked starting point, that OMP process accepts only `sn publish` to `origin` (no `--remote`, or `--remote origin`), pushes to feature branches on `origin` (not main, master or the branch named by local `origin/HEAD`; no force, delete or tags) and `gh pr create` with `--draft` or `-d` first. A human marks the PR ready and merges. An OMP restart clears this limit.
 - These checks read command text and local git refs and config, not the remote, and have known bypasses (for example `gh` pushing on its own, push URL rewrites, or a stale `origin/HEAD`). Remote branch protection and human review are the real enforcement.
@@ -162,6 +164,8 @@ Gotchas:
 
 - **Eval approval and `nemo-performance` override.** An older install may already have `tools.approval.eval` or `task.agentModelOverrides.nemo-performance` set without SUPER-NEMO managing it. Those values stay unmanaged until you explicitly adopt them. Non-interactively, that takes `--overwrite-drift` (plus `--eval-approval allow|prompt` for eval).
 - **CRITICAL model check.** Before dispatching `nemo-performance`, CRITICAL checks the model it will actually get. The override wins, then the agent's frontmatter, then the session default. That model must be an available `@advisor-critical`. `@nemo-review` is allowed only when advisors are disabled and neither advisor role is configured. Install sets the override to match, but a missing, weaker or unresolvable selection blocks the run instead of repairing your config.
+- **Advisor.** It watches only advised subagents, never your main session. Out of the box that is `nemo-implementer-critical`, on the `advisor-critical` model. To advise `nemo-implementer` too, on the `advisor` model, set `task.agentAdvisor.nemo-implementer` to `on` (in OMP: `/agents`).
+- **Edited advisor entry.** Install and update replace SUPER-NEMO's own older entry in `WATCHDOG.yml`, but stop when you changed the entry named SUPER-NEMO. Rename or remove yours first.
 - **Old prompts.** Start a new OMP session after `sn update`. Running sessions keep the old prompts.
 - **Updates.** They need a clean checkout with an upstream branch. If reapplying fails after the fast-forward, the checkout is not rolled back. Rerun with a decision flag.
 - **Update notice.** It only appears for the installer-managed checkout of the official repo on `main`, in interactive sessions, at most once every 24 hours. It never installs anything.
@@ -171,7 +175,7 @@ Gotchas:
 
 | Path | Contents |
 | --- | --- |
-| `skills/super-nemo/` | The workflow ([`SKILL.md`](skills/super-nemo/SKILL.md) router and its on-demand rule files) and the fallback PR template |
+| `skills/super-nemo/` | The workflow ([`SKILL.md`](skills/super-nemo/SKILL.md) router and its on-demand rule files; `critical.md` and `critical/` hold the CRITICAL process) and the fallback PR template |
 | `skills/nemo-*-review/`, `skills/super-nemo-security-review/` | Review skills used by the reviewer agents |
 | `skills/design-inspiration/` | Visual design research for UI work (example sites, capture and contact-sheet tools), loaded from `ui.md` |
 | `agents/` | Implementer, tester and reviewer agent definitions |

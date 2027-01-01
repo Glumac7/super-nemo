@@ -288,7 +288,7 @@ test("prompts work when the bootstrap script arrives on stdin", async (t) => {
   const r = remote(t);
   const command = `cat ${JSON.stringify(path.join(REPO, "install.sh"))} | bash -s -- --no-smoke`;
   const plain = (q) => q.replace(/\x1b\[[0-9;]*m/g, "");
-  const answer = (q) => (/Use this setup\? \[Y\/n\/c=change\]/.test(plain(q)) ? "c" : /Advisor \(watches the coder\)/.test(plain(q)) ? "1" : "");
+  const answer = (q) => (/Use this setup\? \[Y\/n\/c=change\]/.test(plain(q)) ? "c" : /Advisor \(watches the coder on critical work\)/.test(plain(q)) ? "1" : "");
   const { code, out, questions } = await underPty(command, { ...s.env, SN_REPO_URL: r.url }, answer);
   assert.equal(code, 0, out);
   assert.match(questions.at(-2), /Apply\? \[Y\/n\] $/);
