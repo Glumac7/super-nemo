@@ -127,7 +127,7 @@ You get a notification for `changed`, `blocked` and `failed`; `sn routine run` e
 ```sh
 sn status      # installed state, chosen models, settings changed since install
 sn verify      # check links and skills; --smoke also runs live light + normal evals
-sn update      # fast-forward the checkout, reapply your recorded answers
+sn update      # check first, then fast-forward the checkout and reapply your recorded answers
 sn uninstall   # remove what install added, restore settings where safe
 sn publish     # in a repo: push the current feature branch and open a draft PR
 sn routine     # scheduled maintenance runs: add, list, run, remove
@@ -142,21 +142,26 @@ Key flags:
 | --- | --- |
 | `--profile <name>` | Target a different OMP profile |
 | `--dry-run` | Install/uninstall: print the plan only. Update: fetch and list new commits only |
-| `--yes` | No questions. This does **not** decide drift (see below) |
+| `--yes` | No questions. `update` keeps settings you changed; `install` stops on them (see Drift) |
 | `--reuse` | Install: reuse recorded answers |
 | `--name <name>` | Rename the workflow to SUPER-`<NAME>`. `super-nemo` prefixes keep working |
 | `--impl`, `--fast`, `--advisor`, `--advisor-critical`, `--review` | Pick a model per role (`sel[:thinking]`) |
 | `--final-review <sel[:thinking]\|none>` | Model for `nemo-final-review`, for example another vendor than the reviewers. `none` (the default) uses the reviewers' model |
-| `--keep-settings` / `--overwrite-drift` | Resolve drift non-interactively. The two can't be combined |
+| `--keep-settings` / `--overwrite-drift` | Keep or replace settings you changed, without questions. A model you pass with a flag is set even with `--keep-settings`. The two can't be combined |
 | `--no-smoke` | Skip the post-install live test |
 | `--pull-only` | Update: fast-forward only, don't reapply |
 
 Exit codes: `0` ok, `1` failed, `2` bad usage, `3` drift needs a decision.
 
-**Drift.** If settings SUPER-NEMO manages were changed by hand, install and update list them and ask whether to keep them all. Without a terminal, or with `--yes`, unresolved drift exits `3`. Add `--keep-settings` (keeps your values and leaves them unmanaged) or `--overwrite-drift`. Unattended examples:
+**Drift.** If settings SUPER-NEMO manages were changed by hand, install and update list them and ask whether to keep them all. Kept settings stay as you set them, and SUPER-NEMO no longer manages them. Nothing is replaced unless you say so, in the questions or with `--overwrite-drift`.
+
+- `sn update --yes` keeps them and lists them.
+- `sn update` without a terminal, and `sn install` with `--yes` or without a terminal, stop with exit `3`. Add `--keep-settings` or `--overwrite-drift`.
+
+If OMP no longer offers a model you chose, update uses the one now set for that role in your OMP config. If that one is not available either, it stops and prints the command to pick another. Unattended examples:
 
 ```sh
-sn update --keep-settings
+sn update --yes
 sn install --reuse --keep-settings --no-smoke
 ```
 
@@ -167,9 +172,9 @@ Gotchas:
 - **Advisor.** It watches only advised subagents, never your main session. Out of the box that is `nemo-implementer-critical`, on the `advisor-critical` model. To advise `nemo-implementer` too, on the `advisor` model, set `task.agentAdvisor.nemo-implementer` to `on` (in OMP: `/agents`).
 - **Edited advisor entry.** Install and update replace SUPER-NEMO's own older entry in `WATCHDOG.yml`, but stop when you changed the entry named SUPER-NEMO. Rename or remove yours first.
 - **Old prompts.** Start a new OMP session after `sn update`. Running sessions keep the old prompts.
-- **Updates.** They need a clean checkout with an upstream branch. If reapplying fails after the fast-forward, the checkout is not rolled back. Rerun with a decision flag.
+- **Updates.** They need a clean checkout with an upstream branch. Conflicting files, changed settings, missing models and new dependencies are checked with the new version before your checkout moves, so a stop there changes nothing. If an update fails or is interrupted later, the new code stays; run the same command again to finish. It also restores missing links. If Git itself was killed, the checkout can be left with half-written files; the next update prints the command to put them aside.
 - **Update notice.** It only appears for the installer-managed checkout of the official repo on `main`, in interactive sessions, at most once every 24 hours. It never installs anything.
-- **Launcher.** Uninstall removes `~/.local/bin/sn` only if install created it. If install was interrupted, inspect the file yourself.
+- **Launcher.** Install, update and uninstall replace or remove `~/.local/bin/sn` only if install created it. Another file or link there stops install and update, with the next step printed. If an install was cut off in the moment it created the link, SUPER-NEMO can't tell who made it: remove it with the printed command, then continue.
 
 ## Repository layout
 
