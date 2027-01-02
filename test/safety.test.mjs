@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import YAML from "yaml";
-import { INSTALL, REPO, seedUserContent, sandbox, snapshot } from "./helpers.mjs";
+import { INSTALL, LAUNCHER_SWAPS, REPO, preload, renumberVolume, seedUserContent, sandbox, snapshot, swapLauncher } from "./helpers.mjs";
 
 const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
@@ -149,14 +149,16 @@ test("an existing well-formed block is replaced in place and restored on uninsta
 
 test("a differing SUPER-NEMO advisor in WATCHDOG.yml aborts; an identical one is left alone", (t) => {
   const s = sandbox(t);
-  s.write("WATCHDOG.yml", "advisors:\n  - name: SUPER-NEMO\n    tools: [read]\n");
-  const before = snapshot(s.home);
-  const res = s.sn(INSTALL);
-  assert.equal(res.code, 1);
-  assert.match(res.out, /advisor named SUPER-NEMO already exists and differs/);
-  assert.deepEqual(snapshot(s.home), before);
+  for (const edited of ["    tools: [read]\n", "    tools: [read, grep, glob]\n    model: alpha/big\n", "    scope: all\n    tools: [read, grep, glob]\n", "    scope: subagent\n    tools: [read, grep, glob, bash]\n"]) {
+    s.write("WATCHDOG.yml", `advisors:\n  - name: SUPER-NEMO\n${edited}`);
+    const before = snapshot(s.home);
+    const res = s.sn(INSTALL);
+    assert.equal(res.code, 1, res.out);
+    assert.match(res.out, /advisor named SUPER-NEMO already exists and differs/);
+    assert.deepEqual(snapshot(s.home), before, edited);
+  }
 
-  s.write("WATCHDOG.yml", "advisors:\n  - name: SUPER-NEMO\n    tools: [read, grep, glob]\n");
+  s.write("WATCHDOG.yml", "advisors:\n  - name: SUPER-NEMO\n    scope: subagent\n    tools: [read, grep, glob]\n");
   const same = s.read("WATCHDOG.yml");
   assert.equal(s.sn(INSTALL).code, 0);
   assert.equal(s.read("WATCHDOG.yml"), same);
@@ -1066,4 +1068,85 @@ test("state dirs are 0700 and the manifest and backups 0600 under umask 022; mod
   check();
   assert.equal(mode(s.file("config.yml")), 0o640);
   assert.equal(mode(s.snHome), 0o755);
+});
+
+test("a launcher recorded before a reboot renumbered the volume is still ours everywhere", (t) => {
+  const s = sandbox(t);
+  const before = snapshot(s.home);
+  const launcher = path.join(s.home, ".local", "bin", "sn");
+  const installed = () => {
+    assert.equal(s.sn(INSTALL).code, 0);
+    renumberVolume(s);
+  };
+  installed();
+  const verified = s.sn(["verify"]);
+  assert.equal(verified.code, 0, verified.out);
+  assert.match(s.sn(["status"]).out, /Links: OK/);
+  const reused = s.sn(["install", "--reuse", "--no-smoke"]);
+  assert.equal(reused.code, 0, reused.out);
+  renumberVolume(s);
+  const removed = s.sn(["uninstall"]);
+  assert.equal(removed.code, 0, removed.out);
+  assert.equal(fs.lstatSync(launcher, { throwIfNoEntry: false }), undefined);
+  assert.deepEqual(snapshot(s.home), before);
+
+  installed();
+  fs.writeFileSync(s.manifestPath, JSON.stringify(pendingFrom(s.manifest())));
+  const recovered = s.sn(["status"]);
+  assert.equal(recovered.code, 0, recovered.out);
+  assert.match(recovered.out, /rolling it back/);
+  assert.equal(fs.lstatSync(launcher, { throwIfNoEntry: false }), undefined);
+  assert.deepEqual(snapshot(s.home), before);
+});
+
+for (const kind of LAUNCHER_SWAPS) {
+  for (const sameNumbers of kind === "recreated link" ? [false] : [false, true]) {
+    test(`a ${kind} at the launcher path${sameNumbers ? " with the recorded file number" : ""} is never replaced or deleted`, (t) => {
+      const s = sandbox(t);
+      assert.equal(s.sn(INSTALL).code, 0);
+      const entry = swapLauncher(s, kind);
+      const theirs = entry();
+      const m = s.manifest();
+      // File numbers repeat across volumes, so a match alone proves nothing.
+      if (sameNumbers) m.launcherIdentity.ino = String(theirs.ino);
+      fs.writeFileSync(s.manifestPath, JSON.stringify(m));
+      const before = snapshot(s.home);
+      const reused = s.sn(["install", "--reuse", "--no-smoke"]);
+      assert.equal(reused.code, 1, reused.out);
+      assert.deepEqual(snapshot(s.home), before);
+      assert.deepEqual(entry(), theirs);
+
+      fs.writeFileSync(s.manifestPath, JSON.stringify(pendingFrom(m)));
+      const pending = snapshot(s.home);
+      const recovery = s.sn(["status"]);
+      assert.equal(recovery.code, 1, recovery.out);
+      assert.match(recovery.out, /unverified launcher at .*bin\/sn/);
+      assert.deepEqual(snapshot(s.home), pending);
+      assert.deepEqual(entry(), theirs);
+
+      fs.writeFileSync(s.manifestPath, JSON.stringify(m));
+      const removed = s.sn(["uninstall"]);
+      assert.equal(removed.code, 0, removed.out);
+      assert.match(removed.out, /left .*bin\/sn/);
+      assert.deepEqual(entry(), theirs);
+      assert.equal(fs.existsSync(s.manifestPath), false);
+    });
+  }
+}
+
+test("uninstall keeps a launcher that comes from another volume at the removal syscall", (t) => {
+  const s = sandbox(t);
+  assert.equal(s.sn(INSTALL).code, 0);
+  const res = s.sn(["uninstall"], preload(t, [
+    "const fs = require('node:fs');",
+    "const lstat = fs.lstatSync;",
+    "fs.lstatSync = (p, ...rest) => {",
+    "  const st = lstat(p, ...rest);",
+    "  if (String(p).includes('.sn-removing-')) st.dev += 1n;",
+    "  return st;",
+    "};",
+  ]));
+  assert.equal(res.code, 0, res.out);
+  assert.match(res.out, /launcher changed during removal/);
+  assert.equal(fs.readlinkSync(path.join(s.home, ".local", "bin", "sn")), path.join(REPO, "sn"));
 });

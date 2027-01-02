@@ -1,6 +1,6 @@
 ---
 name: nemo-implementer-critical
-description: "SUPER-NEMO production implementer for CRITICAL work. Same ownership as nemo-implementer, watched by the stronger critical advisor."
+description: "SUPER-NEMO production implementer for CRITICAL work. Owns production code, never tests, watched by the stronger critical advisor."
 tools: read, grep, glob, find, lsp, ast_grep, ast_edit, edit, write, bash
 model: "@default"
 advisor: "@advisor-critical"

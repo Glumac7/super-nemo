@@ -2,8 +2,8 @@
 
 ## Evidence for reviewers
 
-- Refresh `$SN/diff.patch` after edits using the safe, scoped diff procedure in `skill://super-nemo/scope-audit.md`, including reviewed new files; never blanket `git add -N .` or capture private contents.
-- In NORMAL/CRITICAL, run deterministic checks, behavior/surface probes and performance measurements only after source and test changes are integrated, including on fix loops; never mid-flight. In LIGHT, run them after your direct implementation and any tests.
+- Refresh `$SN/diff.patch` after edits using the safe, scoped diff procedure in `skill://super-nemo/critical/scope-audit.md`, including reviewed new files; never blanket `git add -N .` or capture private contents.
+- Run deterministic checks, behavior/surface probes and performance measurements only after source and test changes are integrated, including on fix loops; never mid-flight.
 - At that check stage, run the repo's deterministic checks yourself (lint, typecheck, tests, build; security tooling in CRITICAL), including the commands its commit hooks/lint-staged and CI configure for changed files, run directly on those paths in check-only mode (no fixers, never the stashing lint-staged runner), and write exact commands + results to `$SN/checks.md`.
 - Checks are baseline-relative: unless the user explicitly asked for more, a repo-wide check criterion means no new failures vs BASE and changed paths clean; failures reproduced on BASE are recorded as baseline, not `FIX_REQUIRED`, unless the acceptance criteria require that check to pass (e.g. a fail-before test). Get baseline results from a disposable worktree at BASE plus the preserved pre-task state, never via `git stash`, `checkout --` or reset in the production worktree.
 - At that same stage, exercise changed behavior (including a failure/abuse case in CRITICAL) and record observed output in `checks.md`; a green unit suite or lint alone is not operational proof.

@@ -17,7 +17,7 @@ export function sandbox(t, { agentDir: makeAgentDir = true, localBin = true } = 
   const agentDir = path.join(home, ".omp", "agent");
   if (makeAgentDir) fs.mkdirSync(agentDir, { recursive: true });
   if (localBin) fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
-  const env = { ...process.env, HOME: home, SN_MODELS_JSON: MODELS, GIT_CONFIG_NOSYSTEM: "1" };
+  const env = { ...process.env, HOME: home, SN_MODELS_JSON: MODELS, GIT_CONFIG_NOSYSTEM: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
   for (const k of ["OMP_PROFILE", "PI_PROFILE", "PI_CODING_AGENT_DIR", "PI_CONFIG_FILES", "XDG_CONFIG_HOME", "SN_REPO", "SN_REPO_URL", "SN_REF", ...GIT_LOCATION]) delete env[k];
   const snHome = path.join(home, ".super-nemo");
   const run = (cmd, args, extraEnv = {}, opts = {}) => {
@@ -125,6 +125,51 @@ export const ANONYMOUS = ["-c", "credential.helper=", "-c", "core.askPass="];
 export const VIA_GH = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "-c", "core.askPass="];
 export const PRIVATE_HINT = "the repository may be private or unreachable";
 export const GH_HINT = "for a private fork install `gh` and run `gh auth login`";
+
+// Environment that loads `lines` into every node process before its own code.
+export function preload(t, lines) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-preload-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const hook = path.join(dir, "hook.cjs");
+  fs.writeFileSync(hook, lines.join("\n"));
+  return { NODE_OPTIONS: `--require=${hook}` };
+}
+
+// Puts a bash script first on the sandbox PATH. `script` receives its private directory and the real command.
+export function commandOnPath(t, s, name, script) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sn-command-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  const real = s.env.PATH.split(":").filter(Boolean).map((d) => path.join(d, name)).find(executable);
+  fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${script({ dir: sh(dir), real: real && sh(real) })}\n`, { mode: 0o755 });
+  s.env.PATH = `${bin}:${s.env.PATH}`;
+  return dir;
+}
+
+// macOS renumbers volumes at boot, so after a reboot the recorded number no longer matches the disk.
+export function renumberVolume(s) {
+  const m = s.manifest();
+  m.launcherIdentity.dev = String(BigInt(m.launcherIdentity.dev) + 2n);
+  fs.writeFileSync(s.manifestPath, JSON.stringify(m));
+}
+
+export const LAUNCHER_SWAPS = ["regular file", "link to another target", "recreated link"];
+
+// Replaces the installed launcher and returns a description of what is there, to compare later.
+export function swapLauncher(s, kind) {
+  const launcher = path.join(s.home, ".local", "bin", "sn");
+  const ours = fs.readlinkSync(launcher);
+  // Created while the old entry still exists, so its inode number cannot be reused.
+  const fresh = `${launcher}.fresh`;
+  if (kind === "regular file") fs.writeFileSync(fresh, "#!/bin/sh\necho my own command\n", { mode: 0o755 });
+  else fs.symlinkSync(kind === "recreated link" ? ours : path.join(s.home, "my-sn"), fresh);
+  fs.renameSync(fresh, launcher);
+  return () => {
+    const st = fs.lstatSync(launcher, { throwIfNoEntry: false });
+    return st && { ino: st.ino, mode: st.mode, content: st.isSymbolicLink() ? fs.readlinkSync(launcher) : fs.readFileSync(launcher, "utf8") };
+  };
+}
 
 const sh = (text) => `'${text.replace(/'/g, "'\\''")}'`;
 const executable = (file) => {

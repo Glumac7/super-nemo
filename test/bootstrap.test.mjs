@@ -288,7 +288,7 @@ test("prompts work when the bootstrap script arrives on stdin", async (t) => {
   const r = remote(t);
   const command = `cat ${JSON.stringify(path.join(REPO, "install.sh"))} | bash -s -- --no-smoke`;
   const plain = (q) => q.replace(/\x1b\[[0-9;]*m/g, "");
-  const answer = (q) => (/Use this setup\? \[Y\/n\/c=change\]/.test(plain(q)) ? "c" : /Advisor \(watches the coder\)/.test(plain(q)) ? "1" : "");
+  const answer = (q) => (/Use this setup\? \[Y\/n\/c=change\]/.test(plain(q)) ? "c" : /Advisor \(watches the coder on critical work\)/.test(plain(q)) ? "1" : "");
   const { code, out, questions } = await underPty(command, { ...s.env, SN_REPO_URL: r.url }, answer);
   assert.equal(code, 0, out);
   assert.match(questions.at(-2), /Apply\? \[Y\/n\] $/);
@@ -453,4 +453,26 @@ test("a fresh one-liner that only prints help leaves no clone behind", async (t)
   assert.equal(res.code, 0, res.out);
   assert.match(res.out, /Usage: \.\/sn/);
   assert.deepEqual(snapshot(s.home), before);
+});
+
+test("a first one-line install refused by a foreign sn command works again once the file is moved away", async (t) => {
+  const s = sandbox(t);
+  const r = remote(t);
+  const launcher = path.join(s.home, ".local", "bin", "sn");
+  fs.writeFileSync(launcher, "#!/bin/sh\necho my own command\n", { mode: 0o755 });
+  const before = snapshot(s.home);
+  const refused = await s.bootstrap(BOOT, { SN_REPO_URL: r.url });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /bin\/sn already exists and is not ours/);
+  assert.deepEqual(snapshot(s.home), before);
+  assert.doesNotMatch(refused.out, /run: .*\.super-nemo\/repo/, "names the checkout the installer deleted");
+  assert.match(refused.out, /^To try again, run: the same one-line installer command/m);
+
+  const aside = path.join(s.home, "my-sn");
+  fs.renameSync(launcher, aside);
+  const again = await s.bootstrap(BOOT, { SN_REPO_URL: r.url });
+  assert.equal(again.code, 0, again.out);
+  assert.deepEqual(s.manifest().clone, { path: s.clone, createdByBootstrap: true, origin: r.url });
+  assert.equal(fs.readlinkSync(launcher), path.join(s.clone, "sn"));
+  assert.match(fs.readFileSync(aside, "utf8"), /my own command/);
 });

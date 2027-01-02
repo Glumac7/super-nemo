@@ -71,93 +71,69 @@ test("light fails when an implementer was spawned", (t) => {
   assert.match(res.out, /expected agents exactly \[nemo-quality\]/);
 });
 
-for (const mode of ["normal", "critical", "auto", "implicit"]) {
-  const implementer = mode === "critical" ? "nemo-implementer-critical" : "nemo-implementer";
-  const reviewers = ["nemo-quality", "nemo-qa", "reviewer"];
-  if (mode === "critical") reviewers.push("nemo-security", "nemo-performance");
+const rejects = (t, mode, calls, diagnostic) => {
+  const res = run(mode, smokeRepo(t), calls);
+  assert.equal(res.code, 1, res.out);
+  assert.match(res.out, diagnostic);
+  assert.match(res.out, /smoke: FAIL/);
+};
 
-  test(`${mode} passes with a tester and the complete workflow`, (t) => {
-    const res = run(mode, smokeRepo(t), [
-      taskCall(implementer),
-      taskCall("nemo-tester"),
-      taskCall(...reviewers),
-      taskCall("nemo-final-review"),
-    ]);
-    assert.equal(res.code, 0, res.out);
-    assert.match(res.out, /smoke: PASS/);
-  });
+for (const mode of ["normal", "auto", "implicit"]) {
+  const author = taskCall("nemo-implementer");
+  const review = taskCall("nemo-quality", "nemo-qa", "reviewer");
 
-  test(`${mode} rejects an otherwise complete workflow without the tester`, (t) => {
-    const res = run(mode, smokeRepo(t), [
-      taskCall(implementer),
-      taskCall(...reviewers),
-      taskCall("nemo-final-review"),
-    ]);
-    assert.equal(res.code, 1, res.out);
-    assert.match(res.out, /missing agent nemo-tester/);
-    assert.match(res.out, /smoke: FAIL/);
-  });
-
-  for (const { name, calls, diagnostic } of [
-    {
-      name: "tester-only",
-      calls: [taskCall("nemo-tester")],
-      diagnostic: /missing agent nemo-implementer/,
-    },
-    {
-      name: "missing implementer",
-      calls: [taskCall("nemo-tester"), taskCall(...reviewers), taskCall("nemo-final-review")],
-      diagnostic: /missing agent nemo-implementer/,
-    },
-    {
-      name: "tester before implementation even when another tester follows",
-      calls: [
-        taskCall("nemo-tester"),
-        taskCall(implementer),
-        taskCall("nemo-tester"),
-        taskCall(...reviewers),
-        taskCall("nemo-final-review"),
-      ],
-      diagnostic: /tester.*after|separate task call/,
-    },
-    {
-      name: "implementer and tester in the same task call",
-      calls: [taskCall(implementer, "nemo-tester"), taskCall(...reviewers), taskCall("nemo-final-review")],
-      diagnostic: /tester.*after|separate task call/,
-    },
-  ]) {
-    test(`${mode} rejects ${name}`, (t) => {
+  test(`${mode} passes with one implementer, quality, QA and the native reviewer, also after a fix loop or with nemo-failures`, (t) => {
+    for (const calls of [
+      [author, review],
+      [author, review, author, taskCall("nemo-qa")],
+      [author, taskCall("nemo-quality", "nemo-qa", "reviewer", "nemo-failures")],
+    ]) {
       const res = run(mode, smokeRepo(t), calls);
-      assert.equal(res.code, 1, res.out);
-      assert.match(res.out, diagnostic);
-      assert.match(res.out, /smoke: FAIL/);
-    });
-  }
+      assert.equal(res.code, 0, res.out);
+      assert.match(res.out, /smoke: PASS/);
+    }
+  });
 
-  if (mode === "auto" || mode === "implicit") {
-    test(`${mode} rejects an otherwise complete workflow without QA`, (t) => {
-      const res = run(mode, smokeRepo(t), [
-        taskCall(implementer),
-        taskCall("nemo-tester"),
-        taskCall(...reviewers.filter((agent) => agent !== "nemo-qa")),
-        taskCall("nemo-final-review"),
-      ]);
-      assert.equal(res.code, 1, res.out);
-      assert.match(res.out, /missing agent nemo-qa/);
-      assert.match(res.out, /smoke: FAIL/);
-    });
-  }
+  for (const [name, calls, diagnostic] of [
+    ["a run with a separate tester", [author, taskCall("nemo-tester"), review], /unexpected agent nemo-tester/],
+    ["a run with a final review", [author, review, taskCall("nemo-final-review")], /unexpected agent nemo-final-review/],
+    ["a run without the implementer", [review], /missing agent nemo-implementer/],
+    ["the critical implementer in its place", [taskCall("nemo-implementer-critical"), review], /missing agent nemo-implementer /],
+    ["a run without QA", [author, taskCall("nemo-quality", "reviewer")], /missing agent nemo-qa/],
+    ["a run without the quality review", [author, taskCall("nemo-qa", "reviewer")], /missing agent nemo-quality/],
+    ["a run without the native reviewer", [author, taskCall("nemo-quality", "nemo-qa")], /missing agent reviewer/],
+    ["the native reviewer in its own task call", [author, taskCall("nemo-quality", "nemo-qa"), taskCall("reviewer")], /in one task call/],
+  ]) test(`${mode} rejects ${name}`, (t) => rejects(t, mode, calls, diagnostic));
 }
 
-test("normal still requires the native reviewer when the tester is present", (t) => {
-  const res = run("normal", smokeRepo(t), [
-    taskCall("nemo-implementer"),
-    taskCall("nemo-tester"),
-    taskCall("nemo-quality", "nemo-qa"),
-    taskCall("nemo-final-review"),
-  ]);
-  assert.equal(res.code, 1, res.out);
-  assert.match(res.out, /missing agent reviewer/);
+const CRITICAL_BATCH = ["nemo-security", "nemo-quality", "nemo-qa", "nemo-performance", "reviewer"];
+
+test("critical passes with a tester and the complete workflow", (t) => {
+  const res = run("critical", smokeRepo(t), criticalCalls());
+  assert.equal(res.code, 0, res.out);
+  assert.match(res.out, /smoke: PASS/);
+});
+
+for (const agent of ["nemo-implementer-critical", "nemo-tester", ...CRITICAL_BATCH, "nemo-final-review"]) {
+  test(`critical rejects an otherwise complete workflow without ${agent}, also when only a subagent spawned it`, (t) => {
+    const r = smokeRepo(t);
+    const calls = criticalCalls().map((call) => taskCall(...call.message.content[0].arguments.tasks.map((task) => task.agent).filter((a) => a !== agent)));
+    writeSession(path.join(r.sessions, "main", "Impl.jsonl"), { cwd: r.dir, parentSession: "main.jsonl" }, [taskCall(agent)]);
+    const res = run("critical", r, calls);
+    assert.equal(res.code, 1, res.out);
+    assert.match(res.out, new RegExp(`missing agent ${agent}`));
+    assert.match(res.out, /smoke: FAIL/);
+  });
+}
+
+test("critical rejects a tester that did not start after the implementer in a separate task call", (t) => {
+  const [impl, tester, batch, final] = criticalCalls();
+  for (const calls of [
+    [tester],
+    [tester, batch, final],
+    [tester, impl, tester, batch, final],
+    [taskCall("nemo-implementer-critical", "nemo-tester"), batch, final],
+  ]) rejects(t, "critical", calls, /nemo-tester after nemo-implementer-critical in a separate task call/);
 });
 
 test("critical requires performance review in the main session", (t) => {
@@ -188,7 +164,7 @@ test("critical requires performance review in the main session", (t) => {
 });
 
 function criticalBatch() {
-  return taskCall("nemo-security", "nemo-quality", "nemo-qa", "nemo-performance", "reviewer");
+  return taskCall(...CRITICAL_BATCH);
 }
 
 test("critical rejects performance dispatched separately or after final review", (t) => {
@@ -341,7 +317,8 @@ const entries = process.env.SMOKE_MODE === "critical" ? [
   call([agent("nemo-tester")]),
   call(["nemo-security", "nemo-quality", "nemo-qa", "reviewer", "nemo-performance"].map(agent)),
   call([agent("nemo-final-review")]),
-] : [call([agent("nemo-quality")])];
+] : process.env.SMOKE_MODE === "light" ? [call([agent("nemo-quality")])]
+  : [call([agent("nemo-implementer")]), call(["nemo-quality", "nemo-qa", "reviewer"].map(agent))];
 const link = (p) => { try { return fs.readlinkSync(p); } catch { return null; } };
 fs.appendFileSync(process.env.SMOKE_CALLS, JSON.stringify(["planted", link(".omp/skills/super-nemo"), link(".omp/agents/nemo-quality.md")]) + "\\n");
 const loaded = process.env.SMOKE_SKILL ? [{ type: "custom_message", customType: "skill-prompt",
@@ -446,11 +423,13 @@ test("critical smoke blocks malformed records and unusable native mapping before
   assert.equal(unavailable.calls.some((args) => args[0] === "-p"), false);
 });
 
-test("noncritical smoke does not query performance configuration", (t) => {
-  const res = smokeScript(t, {}, { mode: "light", configStatus: 1 });
-  assert.equal(res.code, 0, res.out);
-  assert.equal(res.calls.length, 1);
-  assert.equal(res.calls[0][0], "-p");
+test("noncritical smoke accepts the expected workflow and does not query performance configuration", (t) => {
+  for (const mode of ["light", "normal", "auto", "implicit"]) {
+    const res = smokeScript(t, {}, { mode, configStatus: 1 });
+    assert.equal(res.code, 0, `${mode}\n${res.out}`);
+    assert.match(res.out, /smoke: PASS/);
+    assert.deepEqual(res.calls.map((args) => args[0]), ["-p"], mode);
+  }
 });
 
 // ---------------------------------------------------------------- metrics and --source provenance
@@ -540,7 +519,7 @@ test("assert-run rejects bad options and arguments with exit 2", (t) => {
   writeSession(path.join(r.sessions, "main.jsonl"), { cwd: r.dir }, [taskCall("nemo-quality")]);
   for (const args of [["--wall-seconds", "abc", "light", r.sessions, r.dir], ["--omp-exit", "-1", "light", r.sessions, r.dir],
     ["--source", path.join(r.dir, "missing"), "light", r.sessions, r.dir], ["--bogus", "light", r.sessions, r.dir],
-    ["light", r.sessions, r.dir, "x", "y"], ["light", r.sessions], ["--metrics"]]) {
+    ["critical", r.sessions, r.dir], ["light", r.sessions, r.dir, "x", "y"], ["light", r.sessions], ["--metrics"]]) {
     assert.equal(assertRunArgs(args).code, 2, args.join(" "));
   }
 });

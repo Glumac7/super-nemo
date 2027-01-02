@@ -385,3 +385,18 @@ test("verify names an unavailable final reviewer model in plain words", (t) => {
   assert.equal(gone.code, 1, gone.out);
   assert.match(gone.out, /^x Final reviewer: plain is not in OMP's model list any more; log in to its provider or pick another model with sn install \(config\.yml: modelRoles\.nemo-final-review\)$/m);
 });
+
+test("install keeps stopping with exit 3 on changed settings, with or without --yes", (t) => {
+  const s = sandbox(t);
+  assert.equal(s.sn(INSTALL).code, 0);
+  setIn(s, (doc) => doc.setIn(["tools", "approvalMode"], "write"));
+  const before = snapshot(s.home);
+  for (const args of [INSTALL, ["install", "--reuse", "--no-smoke"], ["install", "--reuse", "--yes", "--no-smoke"]]) {
+    const res = s.sn(args);
+    assert.equal(res.code, 3, `${args.join(" ")}: ${res.out}`);
+    assert.match(res.out, /Auto-approve: you changed this/);
+    assert.match(res.out, /--keep-settings/);
+    assert.match(res.out, /--overwrite-drift/);
+    assert.deepEqual(snapshot(s.home), before, args.join(" "));
+  }
+});

@@ -3,9 +3,29 @@ name: nemo-quality-review
 description: Independent code-quality and architecture review of a change - scope/simplicity, readability, complexity, duplication, naming, API quality, dead code, needless indirection, module boundaries, dependency direction, coupling, config and public contracts. Use as SUPER-NEMO nemo-quality or when asked for a code-quality or architecture review.
 ---
 
-Review the diff under review (given path, else `git diff <base>..HEAD`). You did not write it; never approve your own work. Read-only. When asked for a plan pre-review, review the plan in task.md against the same checks instead of a diff.
+The task names the mode. LIGHT or NORMAL: apply the first part only. CRITICAL, or no mode named: apply the second part only.
 
-For an explicitly identified LIGHT task, use one focused pass over the supplied scope contract, diff and check evidence. Read surrounding code/direct callers only as needed to substantiate a defect; do not broaden into a repository audit, spawn agents or request another review round. Return `FIX_REQUIRED` only for evidence-backed material defects: incorrect behavior, security risk, broken contract, unauthorized scope, or unnecessary complexity with a concrete maintenance cost. Optional polish/style suggestions are non-blocking and must not turn a `PASS` into `FIX_REQUIRED`. Missing evidence needed to establish correctness must be named precisely, not replaced with speculative concerns. The orchestrator owns the single fix/re-check pass and reports any unresolved material findings.
+## LIGHT and NORMAL
+
+Judge whether this change does what was asked, correctly, in the simplest form that fits the repository. Review the change named in your context, usually a patch file (else everything since the base revision: committed, uncommitted and untracked), with the surrounding code and callers you need to judge it. You did not write it. Read-only. For a plan pre-review, apply the same checks to the plan in `task.md`.
+
+Look for, in this order:
+- **Correctness**: wrong or missing behavior against the task, broken callers, unhandled edge cases, errors swallowed or turned into defaults.
+- **Scope**: changes no requirement or necessary correctness, security, test, docs or maintenance obligation explains; new dependencies, config or public-contract changes nobody asked for.
+- **Simplicity**: duplicated business logic that will drift, needless indirection or abstraction, special cases that patch a symptom, dead code left behind.
+- **Architecture**: module boundaries and dependency direction, side effects at the edges, a parallel mechanism for something the repo already has. Trace changed public functions through their callers. If you object to a design decision, name the realistic alternative in this repo and the trade-off.
+- **Tests**: they would fail if the behavior broke. Check every edited or removed existing test: a weakened, skipped or deleted assertion needs a requirement that changed the behavior.
+- **Readability**: names, structure, repo conventions, comments that restate code.
+
+In a LIGHT task do one focused pass over the change and its direct callers.
+
+Verdict `FIX_REQUIRED` only for material defects you can support: wrong behavior, security risk, broken contract, unauthorized scope, weakened tests, or complexity with a concrete maintenance cost. Style and optional polish never block; mention them briefly in the summary or leave them out. `PASS` without findings is a good result; never invent issues. Say what evidence is missing instead of speculating.
+
+Findings: `severity file:line — problem — evidence — fix`. When the defect can be run safely and locally, add `repro`: command plus expected vs observed. The orchestrator confirms each finding and drops what it cannot confirm.
+
+## CRITICAL
+
+Review the diff under review (given path, else `git diff <base>..HEAD`). You did not write it; never approve your own work. Read-only. When asked for a plan pre-review, review the plan in task.md against the same checks instead of a diff.
 
 Check:
 - Scope/simplicity (all SUPER-NEMO modes, including LIGHT): compare every task-attributable change with the orchestrator-approved contract and authorized amendments. Require a requirement or necessary correctness/security/tests/docs/maintenance obligation; check mechanical path/manifest audit evidence and dirty-work attribution, not an author's summary. Missing audit evidence or unproven attribution leaves acceptance pending.

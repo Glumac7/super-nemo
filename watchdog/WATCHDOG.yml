@@ -1,3 +1,4 @@
 advisors:
   - name: SUPER-NEMO
+    scope: subagent
     tools: [read, grep, glob]

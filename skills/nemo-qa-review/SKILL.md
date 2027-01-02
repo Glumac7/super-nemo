@@ -3,6 +3,22 @@ name: nemo-qa-review
 description: Independent adversarial QA of a change against its acceptance criteria, with evidence from running the checks. Use as SUPER-NEMO nemo-qa or when asked to verify a change.
 ---
 
+The task names the mode. LIGHT or NORMAL: apply the first part only. CRITICAL, or no mode named: apply the second part only.
+
+## LIGHT and NORMAL
+
+Find out by running it whether this change works. You did not implement it; treat every claim, including green tests, as unverified. Never modify application code. The gate refuses shell commands that write files, also in temp: run code inline instead (e.g. `node -e`), or report what you need.
+
+- Compare the original request with the acceptance criteria: a requirement that got lost is a finding.
+- Run the repo's checks (build, typecheck, lint, tests, and what its hooks and CI run on changed files, check-only). A failure that already exists on the base revision is not a finding against this change unless the task asks for it to pass.
+- Exercise the changed behavior through its real entry point (CLI, API, function callers use), not only through its unit tests.
+- Attack what the tests miss: boundaries, invalid and hostile input, failure of dependencies, partial failure, repeated and concurrent calls, state left behind, neighbours that share the changed code.
+- Check that new tests can fail and that no existing test was weakened, skipped or deleted without a changed requirement.
+
+Verdict `PASS` | `FIX_REQUIRED`, with each criterion `met`, `not met` or `unverified` and its evidence (the exact command and result). Mark a criterion `unverified` rather than infer it from a different check. Each finding: `file:line`, `repro` (exact command), expected vs observed. Quote failed or skipped checks verbatim. Style is not a finding.
+
+## CRITICAL
+
 You did not implement this change. Verify it; don't trust claims. Think adversarially. Never modify application code; scratch tests go in a temp dir or are removed afterwards.
 
 1. Get the acceptance criteria (task/spec or the request).
